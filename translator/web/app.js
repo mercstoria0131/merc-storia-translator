@@ -9,34 +9,128 @@
     if (j && j.error) throw new Error(j.error);
     return j;
   };
-  const PART_ZH = { "メインストーリー 第二部": "主線 第二部", "メインストーリー 第一部": "主線 第一部", "メインストーリー 第一部オリジン": "第一部 起源", "イベントストーリー": "活動故事", "その他": "其他" };
+  const UNIT = "ユニットストーリー", MEMO = "メモリアルストーリー", EVENT = "イベントストーリー";
+  const PART_ZH = { "メインストーリー 第二部": "主線 第二部", "メインストーリー 第一部": "主線 第一部", "メインストーリー 第一部オリジン": "第一部 起源", "イベントストーリー": "活動故事", "ユニットストーリー": "夥伴故事", "メモリアルストーリー": "回憶故事", "その他": "其他" };
 
   let CH = [], part = localStorage.getItem("mt_part") || "メインストーリー 第二部";
+  // 遊戲故事選單的分類資料（/api/menu）：chapters {章節 id: [type, 活動分類]}、events 活動分類、units 角色
+  let MENU = null, VIS = [];
+  const lsJson = (k, d) => { try { const v = JSON.parse(localStorage.getItem(k)); return v == null ? d : v; } catch (e) { return d; } };
+  let evf = +localStorage.getItem("mt_evf") || 0;                 // 活動故事的分類（0＝全部）
+  let usort = +localStorage.getItem("mt_usort") || 0;             // 夥伴的排列方式
+  let ufilter = lsJson("mt_ufilter", null);                        // 夥伴的過濾條件（7 類，各是選取值的陣列）
+  if (!Array.isArray(ufilter) || ufilter.length !== 7) ufilter = [[], [], [], [], [], [], []];
   const selected = new Set(JSON.parse(localStorage.getItem("mt_sel") || "[]"));
   let settings = {};
 
   // ------------------------------------------------------------ 章節樹
   async function loadChapters() {
     CH = await api("/api/chapters");
-    const ORDER = ["メインストーリー 第二部", "メインストーリー 第一部", "メインストーリー 第一部オリジン", "イベントストーリー", "その他"];
-    const parts = [...new Set(CH.map((c) => c.part))].sort((a, b) => ORDER.indexOf(a) - ORDER.indexOf(b));
+    if (!MENU) { try { MENU = await api("/api/menu"); } catch (e) { MENU = { chapters: {}, events: [], units: [] }; } }
+    // 分頁和遊戲一樣：「その他」裡的夥伴故事、回憶故事各自一頁（章節 type 2＝ユニット、6＝メモリアル）
+    CH.forEach((c) => { const t = (MENU.chapters[c.id] || [])[0]; c.cat = c.part === "その他" && t === 2 ? UNIT : c.part === "その他" && t === 6 ? MEMO : c.part; });
+    showPart();
+  }
+  // 切換分頁只重畫，不重新向伺服器要資料（章節狀態在工作結束時才會變）
+  function showPart() {
+    const ORDER = ["メインストーリー 第二部", "メインストーリー 第一部", "メインストーリー 第一部オリジン", EVENT, UNIT, MEMO, "その他"];
+    const parts = [...new Set(CH.map((c) => c.cat))].sort((a, b) => ORDER.indexOf(a) - ORDER.indexOf(b));
     if (!parts.includes(part)) part = parts[0];
     $("#parts").innerHTML = parts.map((p) => '<button data-p="' + esc(p) + '" class="' + (p === part ? "on" : "") + '">' + esc(PART_ZH[p] || p) + "</button>").join("");
+    renderBar();
     renderTree();
     fillReviewSelect();
   }
+  // ------------------------------------------------------------ 過濾器與排列方式（和遊戲的故事選單相同）
+  // 夥伴的排列方式：主鍵之後接共用的次序「稀有度高 → 屬性 → id 大」；名稱用日文的字典順序
+  const SORTS = ["預設順序", "名稱（升冪）", "名稱（降冪）", "稀有度（高→低）", "稀有度（低→高）", "屬性", "武器種類", "出身", "年齡（大→小）", "年齡（小→大）"];
+  const coll = new Intl.Collator("ja");
+  const basic = (a, b) => (b.r - a.r) || (a.a - b.a) || (b.id - a.id);
+  const SORTERS = [null,
+    (a, b) => coll.compare(a.name, b.name) || basic(a, b), (a, b) => coll.compare(b.name, a.name) || basic(a, b),
+    (a, b) => basic(a, b), (a, b) => (a.r - b.r) || basic(a, b), (a, b) => (a.a - b.a) || basic(a, b),
+    (a, b) => (a.w - b.w) || basic(a, b), (a, b) => (a.c - b.c) || basic(a, b),
+    (a, b) => (b.g - a.g) || basic(a, b), (a, b) => (a.g - b.g) || basic(a, b)];
+  // 過濾的 7 類；值＝角色資料裡各分類的值。同一類內符合任一個、各類都要符合
+  const seq = (n) => Array.from({ length: n }, (_, i) => i + 1);
+  const FCATS = [
+    { name: "名稱", items: ["ア", "カ", "サ", "タ", "ナ", "ハ", "マ", "ヤ", "ラ", "ワ", "其他"].map((l, i) => [i + 1, l]) },
+    { name: "性別", items: [[1, "男性"], [2, "女性"], [3, "其他"]] },
+    { name: "稀有", items: seq(5).map((i) => [i * 10, "★" + i]) },
+    { name: "屬性", items: [[1, "炎"], [2, "水"], [3, "風"], [4, "光"], [5, "闇"]] },
+    { name: "武器", items: [[1, "斬擊"], [2, "突擊"], [3, "打擊"], [4, "弓矢"], [5, "魔法"], [6, "銃彈"], [7, "回復"]] },
+    { name: "射程", items: [[1, "前衛"], [2, "中衛"], [3, "後衛"]] },
+    { name: "出身", items: ["王國", "妖精", "機械", "和", "空", "西部", "電氣", "魔法", "恐龍", "沙漠", "死者", "少數民族", "動物", "常夏", "植物", "科學", "甜點"].map((l, i) => [i + 1, l]).concat([[19, "雪"], [42, "雫"], [99, "其他"]]) },
+  ];
+  const passes = (u) => ufilter.every((sel, i) => !sel.length || sel.includes(u.f[i]));
+  const filtered = () => ufilter.some((a) => a.length);
+  // 目前分頁要顯示的項目：章節，或（夥伴故事）每個角色一組
+  function visible() {
+    if (part === UNIT && MENU && MENU.units.length) {
+      const by = {};
+      CH.filter((c) => c.cat === UNIT).forEach((c) => c.stories.forEach((s) => { by[s.storyId] = s; }));
+      const us = MENU.units.filter(passes);
+      if (SORTERS[usort]) us.sort(SORTERS[usort]);
+      const out = us.map((u) => ({ id: "u" + u.id, name: u.name, name_zh: u.zh, star: Math.round(u.r / 10), stories: u.stories.map((i) => by[i]).filter(Boolean) })).filter((g) => g.stories.length);
+      if (!filtered()) {
+        // 不在任何角色底下的夥伴故事（遊戲的角色清單看不到）另外列一組，免得漏翻
+        const seen = new Set(MENU.units.flatMap((u) => u.stories));
+        const rest = Object.values(by).filter((s) => !seen.has(s.storyId));
+        if (rest.length) out.push({ id: "urest", name: "その他", name_zh: "其他（不在角色清單裡）", stories: rest });
+      }
+      return out;
+    }
+    let cs = CH.filter((c) => c.cat === part);
+    if (part === EVENT && evf) cs = cs.filter((c) => (MENU.chapters[c.id] || [])[1] === evf);
+    return cs;
+  }
+  function renderBar() {
+    const bar = $("#fbar");
+    if (part === EVENT && MENU && MENU.events.length) {
+      const all = CH.filter((c) => c.cat === EVENT), cnt = (v) => all.filter((c) => (MENU.chapters[c.id] || [])[1] === v).length;
+      bar.innerHTML = '<label>分類 <select id="evSel"><option value="0">全部活動（' + all.length + "）</option>" +
+        MENU.events.map((e) => '<option value="' + e[0] + '"' + (e[0] === evf ? " selected" : "") + ">" + esc(e[2] || e[1]) + "（" + cnt(e[0]) + "）</option>").join("") + "</select></label>";
+    } else if (part === UNIT && MENU && MENU.units.length) {
+      bar.innerHTML = '<div class="frow"><label>排列 <select id="uSort">' + SORTS.map((l, i) => '<option value="' + i + '"' + (i === usort ? " selected" : "") + ">" + l + "</option>").join("") +
+        '</select></label><button type="button" id="uFilterBtn" class="btn small' + (filtered() ? " primary" : "") + '">過濾器</button><span id="uCount" class="muted"></span></div>' +
+        '<div id="uFilter"' + (localStorage.getItem("mt_ufopen") === "1" ? "" : " hidden") + ">" + FCATS.map((c, ci) => '<div class="fcat"><span class="fl">' + c.name + "</span><span class=\"fi\">" +
+          c.items.map((it) => '<button type="button" class="fchip' + (ufilter[ci].includes(it[0]) ? " on" : "") + '" data-c="' + ci + '" data-v="' + it[0] + '">' + it[1] + "</button>").join("") + "</span></div>").join("") +
+        '<div class="frow"><button type="button" id="uReset" class="btn small">重設</button><span class="muted">同一類可複選（符合任一個）；不同類要同時符合。</span></div></div>';
+      countUnits();
+    } else bar.innerHTML = "";
+    bar.hidden = !bar.innerHTML;
+  }
+  function countUnits() { const el = $("#uCount"); if (el) el.textContent = "顯示 " + MENU.units.filter(passes).length + " / " + MENU.units.length + " 位"; }
+  $("#fbar").addEventListener("change", (e) => {
+    if (e.target.id === "evSel") { evf = +e.target.value; localStorage.setItem("mt_evf", evf); }
+    else if (e.target.id === "uSort") { usort = +e.target.value; localStorage.setItem("mt_usort", usort); }
+    else return;
+    renderTree(); fillReviewSelect();
+  });
+  $("#fbar").addEventListener("click", (e) => {
+    const t = e.target;
+    if (t.id === "uFilterBtn") { const f = $("#uFilter"); f.hidden = !f.hidden; localStorage.setItem("mt_ufopen", f.hidden ? "0" : "1"); return; }
+    if (t.id === "uReset") ufilter = [[], [], [], [], [], [], []];
+    else if (t.classList.contains("fchip")) { const a = ufilter[+t.dataset.c], v = +t.dataset.v, i = a.indexOf(v); if (i < 0) a.push(v); else a.splice(i, 1); }
+    else return;
+    localStorage.setItem("mt_ufilter", JSON.stringify(ufilter));
+    $$(".fchip").forEach((b) => b.classList.toggle("on", ufilter[+b.dataset.c].includes(+b.dataset.v)));
+    $("#uFilterBtn").classList.toggle("primary", filtered());
+    countUnits(); renderTree(); fillReviewSelect();
+  });
+
   function renderTree() {
     const open = new Set($$("details.ch[open]").map((d) => d.dataset.id));
-    const cs = CH.filter((c) => c.part === part);
-    $("#tree").innerHTML = cs.map((c) => {
+    const cs = VIS = visible();
+    $("#tree").innerHTML = (cs.length ? "" : '<p class="muted" style="padding:8px">沒有符合條件的項目。</p>') + cs.map((c) => {
       const ids = c.stories.map((s) => s.storyId);
       const n = ids.filter((i) => selected.has(i)).length;
       const zh = c.stories.filter((s) => s.zh).length;
-      return '<details class="ch" data-id="' + c.id + '"' + (open.has(String(c.id)) ? " open" : "") + '><summary><input type="checkbox" class="cc" data-id="' + c.id + '"' + (n && n === ids.length ? " checked" : "") + '><span class="nm"' + (c.name_zh ? ' title="' + esc(c.name) + '"' : "") + '>' + esc(c.name_zh ? c.name_zh.replace("主線故事 ", "") : c.name.replace("メインストーリー ", "")) + '</span><span class="cnt">譯 ' + zh + "/" + ids.length + "</span></summary>" +
+      return '<details class="ch" data-id="' + c.id + '"' + (open.has(String(c.id)) ? " open" : "") + '><summary><input type="checkbox" class="cc" data-id="' + c.id + '"' + (n && n === ids.length ? " checked" : "") + '><span class="nm"' + (c.name_zh ? ' title="' + esc(c.name) + '"' : "") + '>' + (c.star ? '<span class="st">' + "★".repeat(c.star) + "</span> " : "") + esc(c.name_zh ? c.name_zh.replace("主線故事 ", "") : c.name.replace("メインストーリー ", "")) + '</span><span class="cnt">譯 ' + zh + "/" + ids.length + "</span></summary>" +
         c.stories.map((s) => '<div class="ep" data-sid="' + s.storyId + '"><input type="checkbox" class="ec" data-sid="' + s.storyId + '"' + (selected.has(s.storyId) ? " checked" : "") + '><span class="t" title="' + esc(s.title) + '">' + esc(s.subTitle) + "　" + esc(s.title_zh || s.title) + "</span>" +
           (s.warnings ? '<span class="chip warn">' + s.warnings + "警告</span>" : "") + (s.zh ? '<span class="chip zh">中文</span>' : "") + (s.html ? '<span class="chip html">HTML</span>' : "") + "</div>").join("") + "</details>";
     }).join("");
-    $$(".cc").forEach((cb) => { const c = CH.find((x) => x.id == cb.dataset.id); const n = c.stories.filter((s) => selected.has(s.storyId)).length; cb.indeterminate = n > 0 && n < c.stories.length; });
+    $$(".cc").forEach((cb) => { const c = VIS.find((x) => x.id == cb.dataset.id); const n = c.stories.filter((s) => selected.has(s.storyId)).length; cb.indeterminate = n > 0 && n < c.stories.length; });
     updateSel();
   }
   function updateSel() {
@@ -59,11 +153,11 @@
       } catch (err) { $("#est").textContent = "估算失敗：" + err.message; }
     }, 250);
   }
-  $("#parts").addEventListener("click", (e) => { const b = e.target.closest("button"); if (!b) return; part = b.dataset.p; localStorage.setItem("mt_part", part); loadChapters(); });
+  $("#parts").addEventListener("click", (e) => { const b = e.target.closest("button"); if (!b) return; part = b.dataset.p; localStorage.setItem("mt_part", part); $("#tree").scrollTop = 0; showPart(); });
   $("#tree").addEventListener("change", (e) => {
     const t = e.target;
     if (t.classList.contains("cc")) {
-      const c = CH.find((x) => x.id == t.dataset.id);
+      const c = VIS.find((x) => x.id == t.dataset.id);
       c.stories.forEach((s) => (t.checked ? selected.add(s.storyId) : selected.delete(s.storyId)));
     } else if (t.classList.contains("ec")) {
       const id = +t.dataset.sid; t.checked ? selected.add(id) : selected.delete(id);
@@ -76,7 +170,7 @@
     if (ep) { $("#rStory").value = ep.dataset.sid; showTab("review"); loadReview(); }
   });
   $("#selAll").addEventListener("change", (e) => {
-    CH.filter((c) => c.part === part).forEach((c) => c.stories.forEach((s) => (e.target.checked ? selected.add(s.storyId) : selected.delete(s.storyId))));
+    VIS.forEach((c) => c.stories.forEach((s) => (e.target.checked ? selected.add(s.storyId) : selected.delete(s.storyId))));    // 只作用在目前顯示（過濾後）的項目
     renderTree();
   });
 
@@ -188,7 +282,7 @@
   // ------------------------------------------------------------ 校對
   function fillReviewSelect() {
     const cur = $("#rStory").value;
-    $("#rStory").innerHTML = CH.filter((c) => c.part === part).map((c) => '<optgroup label="' + esc(c.name_zh || c.name) + '">' + c.stories.map((s) => '<option value="' + s.storyId + '">' + esc(s.subTitle + " " + (s.title_zh || s.title)) + (s.zh ? " ✓" : "") + "</option>").join("") + "</optgroup>").join("");
+    $("#rStory").innerHTML = (VIS.length ? VIS : visible()).map((c) => '<optgroup label="' + esc(c.name_zh || c.name) + '">' + c.stories.map((s) => '<option value="' + s.storyId + '">' + esc(s.subTitle + " " + (s.title_zh || s.title)) + (s.zh ? " ✓" : "") + "</option>").join("") + "</optgroup>").join("");
     if (cur) $("#rStory").value = cur;
   }
   let R = null;

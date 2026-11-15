@@ -145,11 +145,14 @@ def ensure_ui_assets():
     """播放器介面圖片（訊息框、按鈕等）不隨專案附上：第一次啟動時從使用者的遊戲檔匯出到 output/assets/ui。
     找不到遊戲時略過；設定好遊戲目錄後，第一次開啟故事時也會補上。"""
     ui = os.path.join(OUTPUT, "assets", "ui")
-    if os.path.exists(os.path.join(ui, "bg_message_fs.png")):
-        return
+    menu = os.path.join(OUTPUT, "assets", "menu")
     try:
-        game().export_story_ui(ui)
-        print("已從遊戲檔匯出播放器介面圖片", flush=True)
+        if not os.path.exists(os.path.join(ui, "bg_message_fs.png")):
+            game().export_story_ui(ui)
+            print("已從遊戲檔匯出播放器介面圖片", flush=True)
+        if not os.path.exists(os.path.join(menu, "sprites.css")):
+            game().export_menu_ui(menu)          # 故事選單的按鈕、外框等
+            print("已從遊戲檔匯出故事選單介面圖片", flush=True)
     except Exception as e:  # noqa: BLE001
         print("暫時無法匯出播放器介面圖片（請到「設定」確認遊戲目錄）：%s" % e, flush=True)
 
@@ -171,9 +174,12 @@ def ensure_story(sid):
 
 
 def ensure_catalog():
+    """目錄（catalog.js）與故事選單資料（menu.js）：沒有、或名詞表與章節譯名比它們新時重新產生。"""
     path = os.path.join(OUTPUT, "data", "catalog.js")
+    menu = os.path.join(OUTPUT, "data", "menu.js")
     deps = [p for p in (build_player.CHAPTERS_ZH, pipeline.GLOSSARY_PATH) if os.path.exists(p)]
-    if not os.path.exists(path) or any(os.path.getmtime(p) > os.path.getmtime(path) for p in deps):
+    if not os.path.exists(path) or not os.path.exists(menu) or \
+            any(os.path.getmtime(p) > min(os.path.getmtime(path), os.path.getmtime(menu)) for p in deps):
         b = Builder(game(), log=lambda m: None)
         b.write_catalog(chapters(), {t["src"]: t["tgt"] for t in pipeline.load_glossary()["terms"] if t.get("tgt")},
                         all_stories=True)
@@ -200,6 +206,38 @@ def chapters():
             os.makedirs(os.path.dirname(cache), exist_ok=True)
             json.dump(STATE["chapters"], open(cache, "w", encoding="utf-8"), ensure_ascii=False)
     return STATE["chapters"]
+
+
+def menu_master():
+    """故事選單的主資料（角色清單、章節分類；GameData.menu_master），快取在 data/master/menu.json。"""
+    if STATE.get("menu") is None:
+        cache = os.path.join(ROOT, "data", "master", "menu.json")
+        if os.path.exists(cache):
+            STATE["menu"] = json.load(open(cache, encoding="utf-8"))
+        else:
+            STATE["menu"] = game().menu_master()
+            os.makedirs(os.path.dirname(cache), exist_ok=True)
+            json.dump(STATE["menu"], open(cache, "w", encoding="utf-8"), ensure_ascii=False)
+    return STATE["menu"]
+
+
+def menu_info():
+    """翻譯器左側清單要用的分類資料：
+    chapters {章節 id: [type, eventStoryFilter]}、events 活動分類、units 角色（過濾與排列用的欄位＋這個角色的夥伴故事）。"""
+    m = menu_master()
+    names = {t["src"]: t["tgt"] for t in pipeline.load_glossary()["terms"] if t.get("tgt")}
+    ctype = {c["id"]: c["type"] for c in m["chapters"]}
+    units = []
+    for u in m["units"]:
+        ids = [i for cid, sts in u["groups"] if ctype.get(cid) == 2 for i in sts]      # type 2＝ユニットストーリー
+        if ids:
+            units.append({"id": u["id"], "name": u["name"], "zh": names.get(u["name"], ""), "c": u["country"],
+                          "r": u["rarity"], "a": u["attr"], "w": u["weapon"], "g": u["age"], "f": u["f"],
+                          "stories": ids})
+    zh_fix = {"外伝": "外傳", "コラボ": "合作", "その他": "其他"}
+    return {"chapters": {c["id"]: [c["type"], c["event"]] for c in m["chapters"]},
+            "events": [[v, ja, names.get(ja) or zh_fix.get(ja, "")] for v, ja in build_player.EVENT_FILTERS],
+            "units": units}
 
 
 def story_title(sid):
@@ -524,7 +562,7 @@ class Handler(SimpleHTTPRequestHandler):
                 return
             if p.startswith("/output/data/"):
                 name = p[len("/output/data/"):]
-                if name == "catalog.js":
+                if name in ("catalog.js", "menu.js"):        # 故事選單的資料和目錄一起產生
                     ensure_catalog()
                 elif name.endswith(".js") and name[:-3].isdigit():
                     # 點選故事：建立（或更新）劇本資料，並在背景把這一話的素材解碼進記憶體
@@ -539,6 +577,8 @@ class Handler(SimpleHTTPRequestHandler):
                     out.append({**c, "name_zh": build_player.chapter_name_zh(c["name"], names, table),
                                 "stories": [{**s, **story_status(s["storyId"])} for s in c["stories"]]})
                 return self._json(out)
+            if u.path == "/api/menu":
+                return self._json(menu_info())
             if u.path == "/api/settings":
                 s = load_settings()
                 ready, desc = engine_ready(s)
@@ -609,6 +649,7 @@ class Handler(SimpleHTTPRequestHandler):
             if u.path == "/api/settings":
                 save_settings(b)
                 STATE["game"] = None
+                STATE["menu"] = None
                 MEDIA.clear()
                 MEDIA.limit = int(load_settings().get("media_cache_mb") or 512) * 1048576
                 return self._json({"ok": True})

@@ -324,6 +324,61 @@ def parse_still_master(plain):
         "thumbnailId": r.string(), "imageId": r.string()}, 6)
 
 
+def parse_loading_comic_master(plain):
+    return _records(plain, lambda r: {"id": r.i32(), "name": r.string()}, 2)
+
+
+def _unit_record(r):
+    """角色資料（65 個欄位）。只留故事選單會用到的欄位：名稱、稀有度、屬性、武器、出身、年齡與過濾用的分類。"""
+    u = {"id": r.i32(), "prefix": r.string(), "name": r.string()}
+    r.string()                                      # description
+    u["country"], u["rarity"], u["actualRarity"], u["attr"], u["weapon"] = r.i32(), r.i32(), r.i32(), r.i32(), r.i32()
+    r.i32(); r.i32(); r.i32(); r.f32(); r.i64(); r.f32()     # growth, maxHp, maxAttack, speed, attackInterval, reachValue
+    u["reach"] = r.i32()
+    r.f32(); r.i32(); r.i32(); r.i64(); r.f32(); r.i32()     # toughness, attackCount, multiHitCount/Interval, attackRange, spBonus
+    for _ in range(5):
+        r.f32()                                     # 屬性倍率
+    r.string(); r.string()                          # profession, weaponLabel
+    u["gender"], u["age"], u["ageOrder"] = r.i32(), r.string(), r.i32()
+    r.string(); r.string(); r.array(r.i32); r.array(r.string)    # favorite, personality, skillIds, skillNames
+    r.i32(); r.string(); r.string(); r.string(); r.vec2(); r.boolean()      # 攻擊音效與特效
+    r.string(); r.string(); r.array(r.string); r.i64(); r.boolean(); r.boolean(); r.boolean(); r.vec2()
+    r.f32(); r.vec3(); r.vec2(); r.i32()            # hitFrame, effectPosition, offsetPosition, actType
+    u["storyId"] = r.i32()
+
+    def aura(h):
+        assert h == 3, h
+        return r.string(), r.vec3(), r.vec3()
+    r.obj(aura)
+
+    def form(h):
+        assert h == 65, h
+        return _unit_record(r)
+    r.obj(form)                                     # formChangeData
+    u["nameF"], u["genderF"], u["rarityF"], u["attrF"] = r.i32(), r.i32(), r.i32(), r.i32()
+    u["weaponF"], u["reachF"], u["countryF"] = r.i32(), r.i32(), r.i32()
+    u["order"] = r.i32()
+    return u
+
+
+def parse_unit_master(plain):
+    return _records(plain, _unit_record, 65)
+
+
+def parse_story_unit(plain):
+    """角色出場的故事：{unitId: {stories: [這個角色出場的故事], chapters: [這些故事所在的章節]}}。"""
+    r = Reader(plain)
+    assert r.u8() == 1
+    out = {}
+    for _ in range(r.i32()):
+        k = r.i32()
+        assert r.u8() == 3
+        r.i32()
+        out[k] = {"stories": r.array(r.i32), "chapters": r.array(r.i32)}
+    assert r.p == len(plain)
+    return out
+
+
 def scene_speakers(scene):
     """名字牌上實際顯示的名字（重現 StorySceneData.SetSpeakers）：
     speakers 裡的每個名字是角色的 key，依序比對左、中、右三個角色；key 相同就顯示該角色的 displayName

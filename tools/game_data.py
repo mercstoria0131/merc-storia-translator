@@ -190,6 +190,159 @@ class GameData:
         out.sort(key=lambda c: (c["part"], c["order"]))
         return out
 
+    # ------------------------------------------------------------ 故事選單（遊戲的「ストーリー」畫面）
+    def menu_master(self):
+        """故事選單用的主資料：全部章節（含分類、標籤）、可看夥伴故事的角色、載入漫畫。
+
+        規則和遊戲的故事選單相同：
+        ・章節的 type：1＝第一部オリジン、2＝ユニット、4＝イベント、5＝第二部、6＝メモリアル、7＝第一部
+        ・角色清單＝角色資料依 id 排序，只留有出場故事、且所屬章節裡找得到故事的角色
+        ・角色頁依章節分組，順序為 ユニット→第一部→第二部→イベント→第一部オリジン，組內依故事的 order
+        """
+        if getattr(self, "_menu", None) is not None:
+            return self._menu
+        m = self.master()
+        base = "Assets/ExternalResources/MasterData/"
+        units = mf.parse_unit_master(self._textasset("MasterData", base + "UnitMasterData.bytes"))
+        story_unit = mf.parse_story_unit(self._textasset("MasterData", base + "StoryUnitYamlData.bytes"))
+        comics = mf.parse_loading_comic_master(self._textasset("MasterData", base + "LoadingComicMasterData.bytes"))
+        common = self.catalog("Common")
+        by_ch = {}
+        for s in m["stories"]:
+            if self.has("StoryMasterData", self.story_key(s["storyId"])):
+                by_ch.setdefault(s["chapterId"], []).append(s)
+        for sts in by_ch.values():
+            sts.sort(key=lambda s: (s["order"], s["storyId"]))
+        chapters, ch_type = [], {}
+        for c in m["chapters"]:
+            ch_type[c["id"]] = c["type"]
+            img = "Assets/ExternalResources/Common/Gallery/EventTitle/large_%d.png" % c["eventId"]
+            chapters.append({"id": c["id"], "name": c["name"], "type": c["type"], "label": c["eventName"],
+                             "order": c["order"], "main": c["mainStoryFilter"], "event": c["eventStoryFilter"],
+                             "img": c["eventId"] if c["eventId"] and img in common else 0,
+                             "stories": [{"id": s["storyId"], "title": s["title"], "sub": s["subTitle"],
+                                          "label": s["eventName"]} for s in by_ch.get(c["id"], [])]})
+        group_order = {2: 0, 7: 1, 5: 2, 4: 3, 1: 4}
+        out_units = []
+        for u in sorted(units, key=lambda u: u["id"]):
+            e = story_unit.get(u["id"])
+            if not e:
+                continue
+            mine = set(e["stories"])
+            groups = []
+            for cid in e["chapters"]:
+                ids = [s["storyId"] for s in by_ch.get(cid, []) if s["storyId"] in mine]
+                if ids and ch_type.get(cid) in group_order:
+                    groups.append((group_order[ch_type[cid]], len(groups), cid, ids))
+            if not groups:
+                continue
+            groups.sort()
+            out_units.append({"id": u["id"], "name": u["name"], "prefix": u["prefix"], "country": u["country"],
+                              "rarity": u["rarity"], "attr": u["attr"], "weapon": u["weapon"], "age": u["ageOrder"],
+                              "f": [u["nameF"], u["genderF"], u["rarityF"], u["attrF"], u["weaponF"], u["reachF"],
+                                    u["countryF"]],
+                              "groups": [[g[2], g[3]] for g in groups]})
+        self._menu = {"chapters": chapters, "units": out_units,
+                      "comics": [c for c in comics
+                                 if "Assets/ExternalResources/Common/LoadingComic/%d.png" % c["id"] in common]}
+        return self._menu
+
+    # 選單用到的介面圖片（遊戲內建的共用圖集）
+    MENU_SPRITES = (
+        ["bg-basic_fs_128", "bg-controller", "frame_wide1", "title_label_9s", "btn-controler_basic",
+         "btn-controler_selected", "btn-close 1", "btn-filter_off", "btn-filter_on", "btn-sort", "btn-overlay",
+         "9s_basiclist", "9s_mainbar", "9s_listbevel", "9s_list-toucchable",
+         "9s_btnLarge_basic", "9s_btnLarge-basic_pushed", "9s_btnDefault-basic", "9s_btnDefault-basic_pushed",
+         "9s_btnDefault-green", "9s_btnDefault-green_pushed", "9s_btnSmall-basic", "9s_btnSmall-basic_pushed",
+         "9s_selectSmall-basic", "9s_selectSmall-basic_pushed",
+         "9s_scrollbarTop_horizon", "9s_scrollbarTop_vertical", "9s_scrollbarUnder_horizon",
+         "9s_scrollbarUnder_vertical"]
+        + ["icon-filter_name_%02d" % i for i in range(1, 12)]
+        + ["icon-filter_sex%d" % i for i in range(1, 4)] + ["icon-filter_rarity%d" % i for i in range(1, 6)]
+        + ["icon-filter_attr%d" % i for i in range(1, 6)] + ["icon-filter_weapon%d" % i for i in range(1, 8)]
+        + ["icon-filter_reach%d" % i for i in range(1, 4)]
+        + ["icon-filter_country%02d" % i for i in list(range(1, 18)) + [19, 20, 42]])
+
+    def export_menu_ui(self, out_dir):
+        """匯出故事選單的 UI 圖與 sprites.css（九宮格圖的 border-image 設定，border 取自 Sprite.m_Border）。"""
+        os.makedirs(out_dir, exist_ok=True)
+        emb = "Assets/EmbeddedResources/"
+        want = set(self.MENU_SPRITES)
+        css = ["/* 由 tools/game_data.py 的 export_menu_ui 產生，請勿手動修改 */"]
+
+        def nine(sp, fn):
+            b, cls = sp.m_Border, fn[:-4]      # x＝左、y＝下、z＝右、w＝上
+            if not (b.x or b.y or b.z or b.w):
+                return
+            le, bo, ri, to = int(b.x), int(b.y), int(b.z), int(b.w)
+            # 兩邊的邊框加起來就是整張圖時（例如捲軸底圖），中間沒有可以拉伸的像素：各讓出 1px
+            if le + ri >= sp.m_Rect.width:
+                le, ri = le - 1, ri - 1
+            if to + bo >= sp.m_Rect.height:
+                to, bo = to - 1, bo - 1
+            w = "%dpx %dpx %dpx %dpx" % (to, ri, bo, le)
+            img = "border-image:url(%s) %d %d %d %d fill;border-width:%s" % (fn, to, ri, bo, le, w)
+            css.append(".s9-%s::before{%s}" % (cls, img))
+            css.append(".s9p-%s:active::before{%s}" % (cls, img))
+
+        for atlas in ("CommonUI", "CommonSystem"):      # 背景與兩側布幕在 CommonSystem
+            env = UnityPy.load(self.bundle_path("_embedded", emb + "Texture/Common/%s/%s.spriteatlasv2" % (atlas, atlas)))
+            for o in env.objects:
+                if o.type.name == "Sprite":
+                    sp = o.read()
+                    if sp.m_Name in want:
+                        fn = sp.m_Name.replace(" ", "_") + ".png"
+                        sp.image.save(os.path.join(out_dir, fn))
+                        nine(sp, fn)
+                        want.discard(sp.m_Name)
+        if want:
+            raise KeyError("選單圖片找不到：" + ", ".join(sorted(want)))
+        # 稀有度的星星（Font/Rarity：Rarity_0＝金色、Rarity_1＝技能進化後的虹色）
+        env = UnityPy.load(self.bundle_path("_embedded", emb + "Font/Rarity/Rarity.png"))
+        for o in env.objects:
+            if o.type.name == "Sprite":
+                sp = o.read()
+                sp.image.save(os.path.join(out_dir, {"Rarity_0": "star.png", "Rarity_1": "star2.png"}[sp.m_Name]))
+        # 載入漫畫的卷軸底圖（左右是卷軸邊，中間拉伸）
+        env = UnityPy.load(self.bundle_path("_embedded", emb + "Texture/Story/bg-loading_comic_window.png"))
+        for o in env.objects:
+            if o.type.name == "Sprite":
+                sp = o.read()
+                sp.image.save(os.path.join(out_dir, "bg-loading_comic_window.png"))
+                nine(sp, "bg-loading_comic_window.png")
+        # 角色清單翻頁的箭頭（SpriteStudio 的 carouselVector 貼圖，取大的那個箭頭）
+        env = UnityPy.load(self.bundle_path(
+            "_embedded", emb + "SpriteStudio/Common/carouselVector/Texture/carouselVector.png"))
+        for o in env.objects:
+            if o.type.name == "Texture2D":
+                img = o.read().image.convert("RGBA")
+                big = img.crop((img.width * 3 // 8, 0, img.width, img.height))
+                big.crop(big.getbbox()).save(os.path.join(out_dir, "arrow.png"))
+        with open(os.path.join(out_dir, "sprites.css"), "w", encoding="utf-8") as f:
+            f.write("\n".join(css) + "\n")
+
+    def unit_card(self, unit_id):
+        """角色清單的卡片圖（Unit/Btn，104×148；外框、屬性與武器圖示已經畫在圖上）。沒有就回傳 None。"""
+        tex = self._first("Unit", "Assets/ExternalResources/Unit/Btn/%d.png" % unit_id, "Texture2D")
+        return None if tex is None else tex.image.convert("RGBA")
+
+    def export_event_title(self, event_id, out_path):
+        """活動標題圖（Common/Gallery/EventTitle/large_<eventId>，380×380），角色頁的活動章節會顯示。"""
+        tex = self._first("Common", "Assets/ExternalResources/Common/Gallery/EventTitle/large_%d.png" % event_id,
+                          "Texture2D")
+        if tex is None:
+            return False
+        tex.image.convert("RGB").save(out_path, "JPEG", quality=88, optimize=True)
+        return True
+
+    def export_loading_comic(self, comic_id, out_path):
+        """載入漫畫（Common/LoadingComic/<id>，720×520）。"""
+        tex = self._first("Common", "Assets/ExternalResources/Common/LoadingComic/%d.png" % comic_id, "Texture2D")
+        if tex is None:
+            return False
+        tex.image.convert("RGBA").save(out_path, "WEBP", quality=90, method=4)     # 格子之間是透明的，露出卷軸底圖
+        return True
+
     @staticmethod
     def story_key(story_id):
         return "Assets/ExternalResources/StoryMasterData/StoryYamlData_%s.bytes" % story_id

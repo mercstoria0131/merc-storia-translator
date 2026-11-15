@@ -8,6 +8,9 @@
   output/assets/bgm/<名稱>.mp3       → Sound（BGM）
   output/assets/se/<名稱>.mp3        → Sound（音效）
   output/assets/movie/<名稱>         → 影片（MP4，不複製，直接從解開的 bundle 取用）
+  output/assets/unit/<編號>.webp     → 故事選單的角色卡片
+  output/assets/event/<編號>.jpg     → 故事選單的活動標題圖
+  output/assets/comic/<編號>.webp    → 故事選單的載入漫畫
 
 點選故事時（播放器載入 data/<id>.js），伺服器會在背景把這一話用到的素材先解碼進記憶體。
 """
@@ -20,7 +23,7 @@ import threading
 from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
 
-KINDS = ("bg", "chara", "bgm", "se", "movie")
+KINDS = ("bg", "chara", "bgm", "se", "movie", "unit", "event", "comic")
 CTYPE = {".jpg": "image/jpeg", ".webp": "image/webp", ".mp3": "audio/mpeg", ".mp4": "video/mp4"}
 _NAME = re.compile(r"^[^/\\]+$")
 TOOLS = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "tools")
@@ -87,6 +90,16 @@ class MediaCache:
             ok = g.export_background(name, buf)
         elif kind == "chara":
             ok = g.export_unit_actress(int(name[1:]), buf) if name.startswith("u") else g.export_actress(int(name), buf)
+        elif kind in ("unit", "event", "comic"):
+            if not name.isdigit():
+                return None
+            if kind == "unit":
+                im = g.unit_card(int(name))
+                ok = im is not None
+                if ok:
+                    im.save(buf, "WEBP", quality=90, method=4)
+            else:
+                ok = (g.export_event_title if kind == "event" else g.export_loading_comic)(int(name), buf)
         else:
             ok = g.export_sound(name, buf)
         return buf.getvalue() if ok else None

@@ -61,6 +61,14 @@ def supported(name, anim=None):
     return anim is None or not only or str(anim) in only
 
 
+# 不在 SpriteStudio/Effect 底下的動畫：名稱 → (DataAnimation 的資源路徑, DataAnimation 名稱, DataCellMap 名稱)
+# prologue：故事選單「プロローグ」按鈕播放的序章（依序播放 scene1～scene4）
+SPECIAL = {
+    "prologue": ("Assets/ExternalResources/SpriteStudio/Misc/prologue/DataAnimation/da_base.asset",
+                 "da_base", "dc_prologue"),
+}
+
+
 def _key(name, kind):
     sub = {"da": "DataAnimation", "dc": "DataCellMap"}[kind]
     return "Assets/ExternalResources/SpriteStudio/Effect/%s/%s/%s_%s.asset" % (name, sub, kind, name)
@@ -69,7 +77,8 @@ def _key(name, kind):
 class Effect:
     def __init__(self, gd, name):
         self.name = name
-        path = gd.bundle_path("SpriteStudio", _key(name, "da"))
+        key, da_name, dc_name = SPECIAL.get(name) or (_key(name, "da"), "da_" + name, "dc_" + name)
+        path = gd.bundle_path("SpriteStudio", key)
         if not path:
             raise KeyError(name)
         env = UnityPy.load(path)
@@ -79,9 +88,9 @@ class Effect:
             objs[o.path_id] = o
             if o.type.name == "MonoBehaviour":
                 t = o.read_typetree()
-                if t.get("m_Name") == "da_" + name:
+                if t.get("m_Name") == da_name:
                     self.da = t
-                elif t.get("m_Name") == "dc_" + name:
+                elif t.get("m_Name") == dc_name:
                     self.dc = t
         if self.da is None or self.dc is None:
             raise KeyError(name)
@@ -278,6 +287,8 @@ class Effect:
                 crop = imgs[ti].crop((int(r["x"]), int(r["y"]), int(r["x"] + r["width"]), int(r["y"] + r["height"])))
                 if t.get("rot") == 90:          # 貼圖裡順時針轉 90° 存放：轉正後再找行
                     crop = crop.rotate(90, expand=True)
+                elif t.get("rot") == 270:       # 逆時針轉 90° 存放
+                    crop = crop.rotate(-90, expand=True)
                 lines = t["text"].split("\n")
                 txt = dict(t)
                 if not txt.get("color") or txt["color"] == "auto":

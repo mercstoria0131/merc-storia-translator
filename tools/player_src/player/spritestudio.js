@@ -46,7 +46,7 @@
   function textCanvas(d, cell, text) {
     const r = cell.r, t = cell.txt, boxes = t.lines || [];
     const cw = Math.ceil(r[2]), ch = Math.ceil(r[3]);
-    const rot = t.rot === 90;
+    const rot = t.rot === 90 || t.rot === 270;        // 270＝逆時針轉 90° 存放
     const tw = rot ? ch : cw, th = rot ? cw : ch;     // 轉正後的寬高
     const tc = document.createElement("canvas");
     tc.width = tw; tc.height = th;
@@ -65,7 +65,8 @@
     if (t.keep) {
       // 原圖（轉正）再清掉字的位置
       const src = cellImage(d, cell);
-      if (rot) { x.save(); x.translate(0, th); x.rotate(-Math.PI / 2); x.drawImage(src, 0, 0); x.restore(); }
+      if (t.rot === 270) { x.save(); x.translate(tw, 0); x.rotate(Math.PI / 2); x.drawImage(src, 0, 0); x.restore(); }
+      else if (rot) { x.save(); x.translate(0, th); x.rotate(-Math.PI / 2); x.drawImage(src, 0, 0); x.restore(); }
       else x.drawImage(src, 0, 0);
       for (const c of t.clear || boxes.map((b) => [b[0] - 3, b[2] - 3, b[1] + 3, b[3] + 3])) x.clearRect(c[0], c[1], c[2] - c[0], c[3] - c[1]);
     }
@@ -117,11 +118,12 @@
       x.restore();
     });
     if (!rot) return tc;
-    // 轉回貼圖裡的存放方向（順時針 90°）
+    // 轉回貼圖裡的存放方向（rot 90＝順時針 90°、270＝逆時針 90°）
     const cv = document.createElement("canvas");
     cv.width = cw; cv.height = ch;
     const y = cv.getContext("2d");
-    y.translate(cw, 0); y.rotate(Math.PI / 2); y.drawImage(tc, 0, 0);
+    if (t.rot === 270) { y.translate(0, ch); y.rotate(-Math.PI / 2); } else { y.translate(cw, 0); y.rotate(Math.PI / 2); }
+    y.drawImage(tc, 0, 0);
     return cv;
   }
 

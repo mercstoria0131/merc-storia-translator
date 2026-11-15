@@ -48,6 +48,17 @@ for i, e in enumerate(["固有1", "固有2", "固有3", "固有4"]):
 ACTRESS_LAYOUT["Scout"] = {"body": [0, 0, 700, 788], "face": 150, "slots": {}}
 
 
+# 活動故事的分類（數值＝章節的 eventStoryFilter，順序與遊戲的下拉清單相同）
+EVENT_FILTERS = [(1, "王国"), (2, "妖精の国"), (3, "機械の国"), (4, "和の国"), (5, "空の国"), (6, "西部の国"),
+                 (7, "エレキの国"), (8, "魔法の国"), (9, "恐竜の国"), (10, "砂漠の国"), (11, "死者の国"),
+                 (12, "少数民族の国"), (13, "動物の国"), (14, "常夏の国"), (15, "植物の国"), (16, "科学の国"),
+                 (17, "お菓子の国"), (19, "雪の国"), (32, "小篇"), (37, "特別篇"), (38, "外伝"), (50, "幻憶"),
+                 (90, "コラボ"), (99, "その他")]
+
+# 選單的角色卡片：104×148；用 --files 匯出成檔案時合併成每張 120 個（10 欄 × 12 列）的大圖
+UNIT_W, UNIT_H, UNIT_COLS, UNIT_SHEET = 104, 148, 10, 120
+
+
 class Builder:
     def __init__(self, game=None, log=print, media="memory"):
         """media="memory"（預設）：背景、立繪、BGM、音效、影片不匯出到硬碟，只在劇本資料記下需要哪些素材（pre），
@@ -77,6 +88,65 @@ class Builder:
             self.g.export_story_ui(ui)
         with open(os.path.join(OUT, "data", "layout.js"), "w", encoding="utf-8") as f:
             f.write("window.ACTRESS_LAYOUT=" + json.dumps(ACTRESS_LAYOUT, ensure_ascii=False) + ";\n")
+
+    def install_menu_assets(self, menu, workers=6):
+        """故事選單（index.html）的素材。按鈕、外框等介面圖片產生到 output/assets/menu（和 assets/ui 一樣）；
+        角色卡片、活動標題圖、載入漫畫預設由伺服器即時產生、只放在記憶體（translator/media.py），
+        只有 --files 時才匯出成檔案（角色卡片合併成幾張大圖 units_<n>.webp，每張 UNIT_SHEET 個，UNIT_COLS 欄）。"""
+        d = os.path.join(OUT, "assets", "menu")
+        if not os.path.exists(os.path.join(d, "sprites.css")) or \
+                os.path.getmtime(os.path.join(d, "sprites.css")) < os.path.getmtime(os.path.join(HERE, "game_data.py")):
+            self.g.export_menu_ui(d)
+        if self.media != "files":
+            return
+        jobs = []
+        for sub, items, ext, fn in (
+                ("event", sorted({c["img"] for c in menu["chapters"] if c["img"]}), "jpg", self.g.export_event_title),
+                ("comic", [c["id"] for c in menu["comics"]], "webp", self.g.export_loading_comic)):
+            sd = os.path.join(d, sub)
+            os.makedirs(sd, exist_ok=True)
+            have = set(os.listdir(sd))
+            jobs += [(fn, i, os.path.join(sd, "%d.%s" % (i, ext))) for i in items if "%d.%s" % (i, ext) not in have]
+        ids = [u["id"] for u in menu["units"]]
+        manifest = os.path.join(d, "units.json")
+        try:
+            with open(manifest, encoding="utf-8") as f:
+                sheets_ok = json.load(f) == ids
+        except (OSError, ValueError):
+            sheets_ok = False
+        if not jobs and sheets_ok:
+            return
+        self.log("匯出故事選單的圖片（只有第一次需要，約一分鐘）…")
+
+        def one(j):
+            fn, i, path = j
+            try:
+                if not fn(i, path + ".part"):
+                    self.missing.append("menu:%s" % os.path.basename(path))
+                else:
+                    os.replace(path + ".part", path)
+            except Exception as e:  # noqa: BLE001
+                self.missing.append("menu:%s" % os.path.basename(path))
+                self.log("  選單圖片匯出失敗 %s: %s" % (os.path.basename(path), e))
+
+        with ThreadPoolExecutor(workers) as ex:
+            list(ex.map(one, jobs))
+            if not sheets_ok:
+                from PIL import Image
+                cards = list(ex.map(self.g.unit_card, ids))
+                for n in range(0, len(ids), UNIT_SHEET):
+                    part = cards[n:n + UNIT_SHEET]
+                    sheet = Image.new("RGBA", (UNIT_COLS * UNIT_W, -(-len(part) // UNIT_COLS) * UNIT_H), (0, 0, 0, 0))
+                    for k, im in enumerate(part):
+                        if im is None:
+                            self.missing.append("menu:unit %d" % ids[n + k])
+                            continue
+                        sheet.paste(im, ((k % UNIT_COLS) * UNIT_W, (k // UNIT_COLS) * UNIT_H))
+                    path = os.path.join(d, "units_%d.webp" % (n // UNIT_SHEET))
+                    sheet.save(path + ".part", "WEBP", quality=90, method=4)
+                    os.replace(path + ".part", path)
+                with open(manifest, "w", encoding="utf-8") as f:
+                    json.dump(ids, f)
 
     # ---------------------------------------------------------- assets
     def _once(self, key, fn):
@@ -331,25 +401,88 @@ class Builder:
         self.write_catalog(chapters, names, self.media == "memory" if catalog_all is None else catalog_all)
         return self.missing
 
+    def _zh_titles(self):
+        """各話的中文標題 {storyId: 標題}。譯文檔有幾千個，逐一開啟很慢，所以依修改時間快取在 output/data/titles.json。"""
+        cache_path = os.path.join(OUT, "data", "titles.json")
+        try:
+            with open(cache_path, encoding="utf-8") as f:
+                cache = json.load(f)
+        except (OSError, ValueError):
+            cache = {}
+        out, new, dirty = {}, {}, False
+        try:
+            entries = list(os.scandir(ZH_DIR))
+        except OSError:
+            entries = []
+        for e in entries:
+            if not e.name.endswith(".json") or e.name.startswith("._") or not e.name[:-5].isdigit():
+                continue
+            sid, mt = e.name[:-5], e.stat().st_mtime
+            c = cache.get(sid)
+            if not c or c[0] != mt:
+                try:
+                    with open(e.path, encoding="utf-8") as f:
+                        c = [mt, json.load(f).get("title", "")]
+                except (OSError, ValueError):
+                    continue
+                dirty = True
+            new[sid] = c
+            out[int(sid)] = c[1]
+        if dirty or len(new) != len(cache):
+            tmp = cache_path + ".tmp"
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump(new, f, ensure_ascii=False)
+            os.replace(tmp, cache_path)
+        return out
+
     def write_catalog(self, chapters, names, all_stories=False):
         """all_stories：列出全部故事（劇本資料在第一次開啟時才建立）；否則只列已匯出的。"""
+        titles = self._zh_titles()
+        exported = {n[:-3] for n in os.listdir(os.path.join(OUT, "data")) if n.endswith(".js") and n[:-3].isdigit()}
         cat = []
         for c in chapters:
-            sts = [s for s in c["stories"]
-                   if all_stories or os.path.exists(os.path.join(OUT, "data", "%d.js" % s["storyId"]))]
+            sts = [s for s in c["stories"] if all_stories or str(s["storyId"]) in exported]
             if not sts:
                 continue
-            items = []
-            for s in sts:
-                zh_path = os.path.join(ZH_DIR, "%d.json" % s["storyId"])
-                tz = ""
-                if os.path.exists(zh_path):
-                    tz = json.load(open(zh_path, encoding="utf-8")).get("title", "")
-                items.append({"id": s["storyId"], "title": s["title"], "title_zh": tz, "sub": s["subTitle"]})
+            items = [{"id": s["storyId"], "title": s["title"], "title_zh": titles.get(s["storyId"], ""),
+                      "sub": s["subTitle"]} for s in sts]
             cat.append({"id": c["id"], "part": c["part"], "name": c["name"],
                         "name_zh": chapter_name_zh(c["name"], names), "stories": items})
         with open(os.path.join(OUT, "data", "catalog.js"), "w", encoding="utf-8") as f:
             f.write("window.MERC_CATALOG=" + json.dumps(cat, ensure_ascii=False) + ";\n")
+        self.write_menu(names, titles, exported, all_stories)
+
+    def write_menu(self, names, titles, exported, all_stories=False):
+        """故事選單的資料 output/data/menu.js：遊戲「ストーリー」畫面的全部章節、角色與載入漫畫，
+        加上中文名稱（zh）與是否能開啟（ok：all_stories 時全部可以，劇本資料在開啟時才建立）。"""
+        menu = self.g.menu_master()
+        self.install_menu_assets(menu)
+        table = load_chapter_names()
+        chapters = []
+        for c in menu["chapters"]:
+            chapters.append({
+                "id": c["id"], "name": c["name"], "zh": chapter_name_zh(c["name"], names, table), "type": c["type"],
+                "label": c["label"], "lzh": label_zh(c["label"], names), "main": c["main"], "event": c["event"],
+                "order": c["order"], "img": c["img"],
+                "stories": [{"id": s["id"], "title": s["title"], "zh": titles.get(s["id"], ""), "sub": s["sub"],
+                             "label": s["label"], "lzh": label_zh(s["label"], names),
+                             "ok": 1 if all_stories or str(s["id"]) in exported else 0} for s in c["stories"]]})
+        units = [{"id": u["id"], "name": u["name"], "zh": names.get(u["name"], ""), "c": u["country"],
+                  "r": u["rarity"], "a": u["attr"], "w": u["weapon"], "g": u["age"], "f": u["f"],
+                  "groups": u["groups"]} for u in menu["units"]]
+        zh_fix = {"外伝": "外傳", "コラボ": "合作", "その他": "其他"}
+        events = [[v, ja, names.get(ja) or zh_fix.get(ja, "")] for v, ja in EVENT_FILTERS]
+        self.asset_ss("prologue")       # 「プロローグ」按鈕播放的序章動畫
+        doc = {"chapters": chapters, "units": units, "comics": menu["comics"], "eventFilters": events,
+               "prologue": os.path.exists(os.path.join(OUT, "assets", "ss", "prologue", "ss.js")),
+               "paths": {"event": "assets/event/", "comic": "assets/comic/", "unit": "assets/unit/"}}
+        if self.media == "files":     # 匯出成檔案：角色卡片是合併的大圖
+            doc["paths"] = {"event": "assets/menu/event/", "comic": "assets/menu/comic/"}
+            doc["sheet"] = {"w": UNIT_W, "h": UNIT_H, "cols": UNIT_COLS, "per": UNIT_SHEET}
+        tmp = os.path.join(OUT, "data", "menu.js.tmp")
+        with open(tmp, "w", encoding="utf-8") as f:
+            f.write("window.MERC_MENU=" + json.dumps(doc, ensure_ascii=False, separators=(",", ":")) + ";\n")
+        os.replace(tmp, os.path.join(OUT, "data", "menu.js"))
 
 
 def load_glossary():
@@ -391,6 +524,32 @@ def chapter_name_zh(name, names=None, table=None):
     if name.startswith("メインストーリー"):
         return name.replace("メインストーリー", "主線故事").replace("第一部オリジン", "第一部 起源")
     return (names or {}).get(name, "")
+
+
+_LABEL_WORDS = [("アドベントカレンダー", "降臨節月曆"), ("ホワイトデー", "白色情人節"), ("バレンタイン", "情人節"),
+                ("ハロウィン", "萬聖節"), ("クリスマス", "聖誕節"), ("お正月", "新年"), ("猫の日", "貓之日"),
+                ("年始", "年初"), ("ありがとう！", "感謝！"), ("周年カウントダウン", "週年倒數"), ("周年", "週年"),
+                ("万ダウンロード", "萬次下載"), ("リリース", "上線"), ("カ国合同演習", "國聯合演習"),
+                ("コラボ", "合作"), ("外伝", "外傳"), ("前編", "前篇"), ("後編", "後篇"), ("番外編", "番外篇"),
+                ("後日譚", "後日談"), ("編", "篇")]
+
+
+def label_zh(label, names=None):
+    """選單上紅色小標籤（章節或故事的 eventName，例如「砂漠の国1st」「魔法の国・前編」「2021年元旦」）的中文。
+    名詞表有整句就直接用；否則把開頭的國名換成名詞表的譯名，再換掉固定用語。換不了的部分保留原文。"""
+    if not label:
+        return ""
+    names = names or {}
+    if label in names:
+        return names[label]
+    out = label
+    for src in sorted((k for k in names if len(k) >= 2 and label.startswith(k)), key=len, reverse=True)[:1]:
+        out = names[src] + label[len(src):]
+    for a, b in _LABEL_WORDS:
+        out = out.replace(a, b)
+    if out == label or any("\u3041" <= ch <= "\u30fa" for ch in out):
+        return ""               # 沒換到，或還留著假名（只換到一半）：顯示原文
+    return out
 
 
 def translate_chapter_name(name, names):
