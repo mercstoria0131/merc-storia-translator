@@ -8,6 +8,8 @@
 import argparse
 import json
 import os
+import re
+import subprocess
 import sys
 import threading
 import time
@@ -28,6 +30,7 @@ import build_player  # noqa: E402
 from build_player import Builder  # noqa: E402
 from game_data import DEFAULT_GAME_DIR, GameData  # noqa: E402
 from media import MediaCache  # noqa: E402
+import updater  # noqa: E402
 
 WEB = os.path.join(HERE, "web")
 OUTPUT = os.path.join(ROOT, "output")
@@ -54,7 +57,7 @@ JOB_LOCK = threading.Lock()
 # ---------------------------------------------------------------- 設定
 SETTING_KEYS = ("provider", "model", "effort", "workers", "game_dir", "extra_rules", "refs", "ollama_url",
                 "ollama_model", "vllm_url", "vllm_model", "num_ctx", "temperature", "batch_lines", "ollama_think",
-                "media_cache_mb")
+                "media_cache_mb", "update_check_program", "update_check_scripts")
 SECRET_KEYS = ("api_key", "ollama_key", "vllm_key")
 
 
@@ -62,7 +65,8 @@ def load_settings():
     s = {"provider": "anthropic", "model": pipeline.DEFAULT_MODEL, "effort": "medium", "workers": 3,
          "game_dir": DEFAULT_GAME_DIR, "extra_rules": "", "refs": "", "ollama_url": "http://192.168.1.10:11434",
          "ollama_model": "", "vllm_url": "http://192.168.1.10:8000", "vllm_model": "", "num_ctx": 16384,
-         "temperature": 0.3, "batch_lines": 0, "ollama_think": "off", "media_cache_mb": 512}
+         "temperature": 0.3, "batch_lines": 0, "ollama_think": "off", "media_cache_mb": 512,
+         "update_check_program": True, "update_check_scripts": True}
     if not os.path.exists(SETTINGS_PATH) and os.path.exists(SETTINGS_TEMPLATE):
         # 第一次執行：由樣板建立 work/settings.json（樣板含預設的追加翻譯規則；settings.json 不納入版本控制）
         with open(SETTINGS_TEMPLATE, encoding="utf-8") as f, open(SETTINGS_PATH, "w", encoding="utf-8") as g:
@@ -221,17 +225,51 @@ def menu_master():
     return STATE["menu"]
 
 
+def unit_prefixes(m, names):
+    """夥伴稱號與名字的中文：({日文稱號: 中文}, {日文名字: 中文})，取自夥伴故事標題「[稱號]名字」的譯文；
+    稱號沒有對應的標題時用名詞表。依譯文資料夾與名詞表的修改時間快取。"""
+    key = (os.path.getmtime(pipeline.ZH_DIR) if os.path.isdir(pipeline.ZH_DIR) else 0,
+           os.path.getmtime(pipeline.GLOSSARY_PATH) if os.path.exists(pipeline.GLOSSARY_PATH) else 0)
+    if STATE.get("uprefix_key") == key:
+        return STATE["uprefix"]
+    out, nm = {}, {}
+    for c in m["chapters"]:
+        if c["type"] != 2:
+            continue
+        for st in c["stories"]:
+            mj = re.match(r"^[\[［](.+?)[\]］](.*)$", st["title"])
+            if not mj or (mj.group(1) in out and mj.group(2) in nm):
+                continue
+            try:
+                with open(os.path.join(pipeline.ZH_DIR, "%d.json" % st["id"]), encoding="utf-8") as f:
+                    mz = re.match(r"^[\[［](.+?)[\]］](.*)$", json.load(f).get("title") or "")
+            except (OSError, ValueError):
+                continue
+            if mz:
+                out.setdefault(mj.group(1), mz.group(1))
+                if mz.group(2).strip():
+                    nm.setdefault(mj.group(2).strip(), mz.group(2).strip())
+    for u in m["units"]:
+        if u["prefix"] not in out and names.get(u["prefix"]):
+            out[u["prefix"]] = names[u["prefix"]]
+    STATE["uprefix"], STATE["uprefix_key"] = (out, nm), key
+    return out, nm
+
+
 def menu_info():
     """翻譯器左側清單要用的分類資料：
-    chapters {章節 id: [type, eventStoryFilter]}、events 活動分類、units 角色（過濾與排列用的欄位＋這個角色的夥伴故事）。"""
+    chapters {章節 id: [type, eventStoryFilter]}、events 活動分類、
+    units 角色（過濾與排列用的欄位＋稱號＋這個角色的夥伴故事）。"""
     m = menu_master()
     names = {t["src"]: t["tgt"] for t in pipeline.load_glossary()["terms"] if t.get("tgt")}
     ctype = {c["id"]: c["type"] for c in m["chapters"]}
+    pz, nz = unit_prefixes(m, names)
     units = []
     for u in m["units"]:
         ids = [i for cid, sts in u["groups"] if ctype.get(cid) == 2 for i in sts]      # type 2＝ユニットストーリー
         if ids:
-            units.append({"id": u["id"], "name": u["name"], "zh": names.get(u["name"], ""), "c": u["country"],
+            units.append({"id": u["id"], "name": u["name"], "zh": names.get(u["name"]) or nz.get(u["name"], ""),
+                          "c": u["country"], "p": u["prefix"], "pz": pz.get(u["prefix"], ""),
                           "r": u["rarity"], "a": u["attr"], "w": u["weapon"], "g": u["age"], "f": u["f"],
                           "stories": ids})
     zh_fix = {"外伝": "外傳", "コラボ": "合作", "その他": "其他"}
@@ -331,6 +369,7 @@ class Job:
         self.cancel = threading.Event()
         self.started = time.time()
         self.cost = 0.0
+        self.restart = False
 
     def log(self, msg):
         line = time.strftime("%H:%M:%S ") + msg
@@ -340,7 +379,7 @@ class Job:
     def info(self, since=0):
         return {"id": self.id, "kind": self.kind, "title": self.title, "state": self.state,
                 "progress": self.progress, "log": self.log_lines[since:], "logLen": len(self.log_lines),
-                "cost": round(self.cost, 3), "elapsed": int(time.time() - self.started)}
+                "cost": round(self.cost, 3), "elapsed": int(time.time() - self.started), "restart": self.restart}
 
 
 def start_job(kind, title, fn):
@@ -357,6 +396,9 @@ def start_job(kind, title, fn):
         except InterruptedError:
             job.state = "cancelled"
             job.log("已取消")
+        except updater.UpdateError as e:
+            job.state = "error"
+            job.log("錯誤：%s" % e)
         except Exception as e:  # noqa: BLE001
             job.state = "error"
             job.log("錯誤：%s" % e)
@@ -458,6 +500,119 @@ def do_export(job, ids):
 def job_export(ids):
     def fn(job):
         do_export(job, ids)
+    return fn
+
+
+# ---------------------------------------------------------------- 自動更新
+UPDATER = updater.Updater(ROOT, log=lambda m: print(m, flush=True))
+SERVER = {"srv": None, "restart": False}
+
+
+def update_enabled():
+    s = load_settings()
+    return {"program": bool(s.get("update_check_program", True)), "scripts": bool(s.get("update_check_scripts", True))}
+
+
+def update_status():
+    st = UPDATER.status(update_enabled())
+    summ = (st.get("scripts") or {}).get("summary")
+    if summ:      # 有更新的各話：附上標題（優先用本機譯文的中文標題，沒有時用遊戲裡的原文標題）
+        titles = {}
+        try:
+            for c in chapters():
+                for x in c["stories"]:
+                    titles[x["storyId"]] = x["title"]
+        except Exception:  # noqa: BLE001
+            pass
+
+        def zh_title(sid):
+            try:
+                with open(os.path.join(pipeline.ZH_DIR, "%d.json" % sid), encoding="utf-8") as f:
+                    return json.load(f).get("title") or ""
+            except (OSError, ValueError):
+                return ""
+        summ["titles"] = {sid: zh_title(sid) or titles.get(sid, "") for key in ("added", "modified", "deleted")
+                          for sid in summ[key][:300] if isinstance(sid, int)}
+    return st
+
+
+def update_loop():
+    """啟動時檢查一次，之後每天一次（兩種自動檢查都關閉時不連線）。"""
+    time.sleep(5)
+    while True:
+        try:
+            if any(update_enabled().values()) and UPDATER.due():
+                UPDATER.check()
+        except Exception:  # noqa: BLE001
+            traceback.print_exc()
+        time.sleep(600)
+
+
+def pip_install(job):
+    """程式更新改到套件清單時：用目前的 Python 安裝新套件（和啟動器的做法相同）。"""
+    import sysconfig
+    py = sys.executable
+    if sysconfig.get_platform() == "win-arm64":
+        cmds = [[py, "-m", "pip", "install", "-q", "-r", "requirements-win-arm64.txt"],
+                [py, "-m", "pip", "install", "-q", "--no-deps", "--no-warn-conflicts", "UnityPy>=1.25"]]
+    else:
+        cmds = [[py, "-m", "pip", "install", "-q", "-r", "requirements.txt"]]
+    job.log("套件清單有變動，安裝需要的套件（需要網路，約一兩分鐘）…")
+    for c in cmds:
+        r = subprocess.run(c, cwd=ROOT, capture_output=True, text=True)
+        if r.returncode:
+            job.log((r.stdout + r.stderr).strip()[-2000:])
+            try:     # 讓啟動器下次啟動時重新安裝
+                os.remove(os.path.join(sys.prefix, ".merc-installed"))
+            except OSError:
+                pass
+            job.log("套件安裝失敗。請關閉這個視窗後重新執行啟動器，啟動器會重新安裝套件。")
+            return False
+    job.log("套件已安裝")
+    return True
+
+
+def after_scripts_update():
+    """劇本更新後：目錄與故事選單資料下次開啟時重新產生（各話資料依譯文的修改時間自動更新）。"""
+    for name in ("catalog.js", "menu.js"):
+        try:
+            os.remove(os.path.join(OUTPUT, "data", name))
+        except OSError:
+            pass
+
+
+def request_restart(job):
+    job.restart = True
+    job.log("即將重新啟動翻譯器，網頁會自動重新連線…")
+    SERVER["restart"] = True
+    threading.Timer(1.5, SERVER["srv"].shutdown).start()
+
+
+def job_update(kind, take):
+    def fn(job):
+        def prog(d, n):
+            job.progress = [d, n]
+        r = UPDATER.apply(kind, take, log=job.log, progress=prog, cancel=job.cancel)
+        if r["kept"]:
+            job.log("保留了 %d 個自己修改過的劇本：%s" % (len(r["kept"]), "、".join(r["kept"][:20])))
+        if kind == "scripts":
+            after_scripts_update()
+        elif r["written"] or r["deleted"]:
+            if r["requirements"]:
+                pip_install(job)
+            request_restart(job)
+    return fn
+
+
+def job_rollback(kind):
+    def fn(job):
+        r = UPDATER.rollback(kind, log=job.log)
+        if kind == "scripts":
+            after_scripts_update()
+        else:
+            if r["requirements"]:
+                pip_install(job)
+            request_restart(job)
     return fn
 
 
@@ -579,6 +734,8 @@ class Handler(SimpleHTTPRequestHandler):
                 return self._json(out)
             if u.path == "/api/menu":
                 return self._json(menu_info())
+            if u.path == "/api/update":
+                return self._json(update_status())
             if u.path == "/api/settings":
                 s = load_settings()
                 ready, desc = engine_ready(s)
@@ -675,6 +832,32 @@ class Handler(SimpleHTTPRequestHandler):
                 return self._json({"ok": True, "warnings": zh["warnings"]})
             if u.path == "/api/warning":
                 return self._json(handle_warning(b))
+            if u.path == "/api/update/check":
+                UPDATER.check()
+                return self._json(update_status())
+            if u.path == "/api/update/enabled":
+                save_settings({"update_check_" + k: bool(v) for k, v in b.items() if k in updater.KINDS})
+                return self._json(update_status())
+            if u.path == "/api/update/skip":
+                UPDATER.skip(b.get("kind"))
+                return self._json(update_status())
+            if u.path in ("/api/update/apply", "/api/update/rollback"):
+                kind = b.get("kind")
+                if kind not in updater.KINDS:
+                    return self._json({"error": "unknown kind"}, 400)
+                if UPDATER.mode == "git":
+                    return self._json({"error": "這個資料夾是用 git 下載的，請用 git pull 更新"}, 400)
+                if SERVER["restart"]:
+                    return self._json({"error": "翻譯器正在重新啟動，請稍候"}, 400)
+                if any(j.state == "running" and j.kind in ("translate", "glossary", "export", "update")
+                       for j in JOBS.values()):
+                    return self._json({"error": "還有工作在進行中，請等它完成或取消後再更新"}, 400)
+                label = {"program": "程式", "scripts": "劇本"}[kind]
+                if u.path.endswith("/apply"):
+                    j = start_job("update", "更新" + label, job_update(kind, b.get("take") or []))
+                else:
+                    j = start_job("update", "還原" + label + "的上一版", job_rollback(kind))
+                return self._json(j.info())
             ids = [int(x) for x in b.get("ids", [])]
             if u.path in ("/api/translate", "/api/glossary/build"):
                 ready, desc = engine_ready(load_settings())
@@ -708,12 +891,22 @@ def main():
     a = ap.parse_args()
     install_frontend()
     threading.Thread(target=ensure_ui_assets, daemon=True).start()
+    threading.Thread(target=update_loop, daemon=True).start()
     srv = ThreadingHTTPServer(("127.0.0.1", a.port), Handler)
+    SERVER["srv"] = srv
     url = "http://localhost:%d/" % a.port
     print("梅露可物語 故事翻譯器 已啟動：" + url, flush=True)
     if not a.no_browser:
         threading.Timer(1.0, lambda: webbrowser.open(url)).start()
     srv.serve_forever()
+    srv.server_close()
+    if SERVER["restart"]:       # 程式更新後：用新的程式重新啟動（不再開新的瀏覽器分頁）
+        args = [sys.executable, os.path.abspath(__file__)] + [x for x in sys.argv[1:] if x != "--no-browser"] + \
+            ["--no-browser"]
+        print("重新啟動翻譯器…", flush=True)
+        if os.name == "posix":
+            os.execv(sys.executable, args)
+        sys.exit(subprocess.call(args))      # Windows：等新的程式結束，啟動器才會繼續往下執行
 
 
 if __name__ == "__main__":

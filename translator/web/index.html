@@ -11,6 +11,7 @@
   <div class="brand"><span class="logo">✦</span> 梅露可物語 離線版　故事翻譯器</div>
   <div id="keyPill" class="pill">翻譯引擎：檢查中…</div>
 </header>
+<div id="updBar" class="updbar" hidden></div>
 <div id="app">
   <aside>
     <div class="parts" id="parts"></div>
@@ -63,6 +64,7 @@
       <div id="rList"></div>
     </section>
     <section class="tab" id="tab-settings">
+      <div class="settings"><fieldset class="eng upd" id="updBox"><legend>版本與更新</legend><p class="muted">讀取中…</p></fieldset></div>
       <form id="setForm" class="settings">
         <fieldset class="eng">
           <legend>翻譯引擎</legend>
@@ -103,6 +105,7 @@
     </section>
   </main>
 </div>
+<dialog id="updDlg" class="upddlg"><div class="body"></div><div class="btns"></div></dialog>
 <script src="app.js"></script>
 </body>
 </html>

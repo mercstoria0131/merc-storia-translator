@@ -111,9 +111,9 @@ type nul > "%VDIR%.merc-installed"
 :run
 call :msg USING
 "%VPY%" -c "import sys, sysconfig; print('  ' + sys.executable + '  (Python %%d.%%d, %%s)' %% (sys.version_info[0], sys.version_info[1], sysconfig.get_platform()))"
-"%VPY%" translator\server.py %*
-pause
-exit /b 0
+rem Run, pause and exit on one line: cmd parses the whole line before running it, so an update that
+rem replaces this file while the translator is running cannot make cmd read a half-changed file.
+"%VPY%" translator\server.py %* & pause & exit /b 0
 :fail
 call :msg FAIL
 pause

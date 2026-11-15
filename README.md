@@ -121,12 +121,31 @@
 - 會記住上次的分頁、排列、過濾條件與捲動位置，看完一話按「返回目錄」會回到原來的位置。
 - 顯示語言跟播放器的「中／雙／日」設定相同：中文模式顯示譯名（滑鼠停留可看原文），日文模式和遊戲完全一樣。按鈕與過濾圖示上的字是遊戲原圖，維持日文。
 
+## 自動更新
+
+翻譯器「設定」分頁最上方的「版本與更新」區塊，可以檢查並更新到 GitHub 上的最新版本。更新分成兩部分，可以分開更新：
+
+| 部分 | 包含 |
+|---|---|
+| 程式 | 翻譯器、播放器、啟動器、使用手冊等 |
+| 劇本 | 各話的中文譯文（`work/zh/`）、名詞對照表（`work/glossary.json`）、章節標題（`work/chapters_zh.json`） |
+
+- **版本**以「日期（commit 前 7 碼）」表示，例如 `2026-11-15（0f12b10）`。
+- **自動檢查**：程式與劇本可以分別開關（預設開啟）。開啟時，啟動時會檢查一次，之後每天檢查一次；有新版本時翻譯器上方會出現提示，故事選單的「設定」按鈕也會出現紅點。也可以隨時按「立即檢查」。只讀取 GitHub 上公開的專案資料，不會送出任何個人資料。
+- **更新項目**：按「查看更新」可以看到每次更新的日期、標題與說明；劇本還會列出新增與修正的話數，可以展開看各話標題。不想更新時可以按「略過這個版本」，下次有更新的版本時才會再提示。
+- **只下載有變動的檔案**，下載後逐一核對內容，全部正確才會換上；中途失敗不會改動任何檔案。
+- **自己修改過的劇本**（在「譯文校對」改過，或用自己的翻譯引擎重新翻譯過的話）預設保留，不會被覆蓋；更新視窗會列出這些話，勾選的才換成新版。
+- **還原**：被取代的檔案會先備份到 `work/.update/backup/`（保留最近 3 次），可以按「還原上一版」退回。
+- 程式更新完成後翻譯器會自動重新啟動（套件清單有變動時會先安裝需要的套件）；劇本更新不需要重新啟動。
+- 個人設定（`work/settings.json`）、API 金鑰、`data/` 與 `output/` 都不會被更新動到。
+- 用 `git clone` 下載的資料夾只會提示有新版本，請用 `git pull` 更新。
+
 ## 資料夾結構
 
 ```
 啟動翻譯器.command / .bat  啟動器（macOS / Windows）
 translator/            翻譯器：server.py（本機網頁伺服器）、media.py（素材即時解碼與記憶體快取）、
-                       pipeline.py（翻譯流程）、backends.py（Claude／Ollama／vLLM）、web/（介面）
+                       pipeline.py（翻譯流程）、backends.py（Claude／Ollama／vLLM）、updater.py（自動更新）、web/（介面）
 tools/                 遊戲資料讀取：merc_format.py、addressables_catalog.py、game_data.py、
                        build_player.py（產生播放器劇本資料）、timeline.py、spritestudio.py、player_src/（播放器前端）
 work/zh/<storyId>.json 中文譯文（隨專案附上）    work/glossary.json 名詞對照表（隨專案附上）
@@ -134,6 +153,8 @@ work/chapters_zh.json  活動故事等章節名稱的中文（翻譯時自動補
 work/settings.template.json  設定樣板：第一次啟動時複製成 work/settings.json（含預設的追加翻譯規則：
                        梅露可的口癖「みゅ」→「呀」、圖圖的叫聲「きゅ」等→「啾」）
 work/settings.json     你的設定（不納入版本控制；API 金鑰另存在 ~/.config/merc-storia-translator/）
+work/.update/          自動更新的狀態與備份（不納入版本控制）
+VERSION                版本（從 GitHub 下載 ZIP 時自動填入）
 data/                  從遊戲檔建立的日文劇本與章節資料（第一次用到時產生，不納入版本控制）
 output/                播放器：index.html（故事選單）、player.html、player/；assets/ui|menu|timeline|ss 與 data/（劇本與選單資料）
                        都在使用時從遊戲檔產生（不納入版本控制）

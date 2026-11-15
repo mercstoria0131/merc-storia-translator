@@ -102,3 +102,32 @@ fieldset.eng legend { padding: 0 6px; font-weight: bold; }
 #gTable tr.new td { background: #fff6d8; }
 #gTable td.nowrap { white-space: nowrap; font-size: 12px; }
 .bad { color: var(--red); }
+
+/* 自動更新 */
+.updbar { display: flex; flex-wrap: wrap; gap: 6px 24px; padding: 6px 18px; background: #f6d27a; color: var(--wood); font-size: 14px; border-bottom: 2px solid var(--gold); }
+.updbar[hidden] { display: none; }
+.tabs button.dot::after { content: ""; display: inline-block; width: 8px; height: 8px; margin-left: 5px; border-radius: 50%; background: var(--red); vertical-align: 2px; }
+fieldset.upd { gap: 8px; }
+.vrow { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; font-size: 14px; }
+.vrow .vk { width: 5em; color: #8a7560; }
+.vrow .new { color: var(--red); }
+.vrow .okc { color: var(--leaf2); }
+.settings .vrow label.chk, .settings label.chk { flex-direction: row; align-items: center; gap: 6px; }
+fieldset.upd p.muted { margin: 0; }
+.upddlg { width: min(680px, 92vw); max-height: 86vh; border: 3px solid var(--gold); border-radius: 14px; background: var(--paper); color: var(--ink); padding: 16px 20px; }
+.upddlg::backdrop { background: rgba(30, 20, 10, .55); }
+.upddlg h3 { margin: 0 0 6px; }
+.upddlg .items { max-height: 40vh; overflow: auto; border: 1.5px solid #e2d3a6; border-radius: 8px; background: #fff; padding: 4px 10px; }
+.upddlg .it { padding: 6px 0; border-bottom: 1px dashed #e4d6b0; }
+.upddlg .it:last-child { border-bottom: 0; }
+.upddlg .ih { display: flex; gap: 10px; align-items: baseline; font-weight: bold; }
+.upddlg .ih .d { color: #8a7560; font-weight: normal; font-size: 13px; }
+.upddlg .ih .muted { margin-left: auto; font-weight: normal; }
+.upddlg ul { margin: 4px 0 0; padding-left: 1.4em; font-size: 14px; }
+.upddlg details { font-size: 13px; }
+.upddlg details p { max-height: 22vh; overflow: auto; }
+.upddlg .conf { margin-top: 10px; padding: 8px 10px; border: 1.5px solid var(--red); border-radius: 8px; background: #fff1ec; font-size: 13px; max-height: 26vh; overflow: auto; }
+.upddlg .conf p { margin: 0 0 6px; }
+.upddlg .conf label { display: block; }
+.upddlg .btns { display: flex; gap: 8px; justify-content: flex-end; margin-top: 14px; }
+.restarting { position: fixed; inset: 0; z-index: 99; display: flex; align-items: center; justify-content: center; background: rgba(30, 20, 10, .7); color: #fff3d6; font-size: 22px; }

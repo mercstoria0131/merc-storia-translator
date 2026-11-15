@@ -71,7 +71,9 @@
       CH.filter((c) => c.cat === UNIT).forEach((c) => c.stories.forEach((s) => { by[s.storyId] = s; }));
       const us = MENU.units.filter(passes);
       if (SORTERS[usort]) us.sort(SORTERS[usort]);
-      const out = us.map((u) => ({ id: "u" + u.id, name: u.name, name_zh: u.zh, star: Math.round(u.r / 10), stories: u.stories.map((i) => by[i]).filter(Boolean) })).filter((g) => g.stories.length);
+      // 名字前加上稱號：「[稱號]名字」，和夥伴故事的標題相同
+      const out = us.map((u) => ({ id: "u" + u.id, name: (u.p ? "[" + u.p + "]" : "") + u.name,
+        name_zh: u.zh ? (u.p ? "[" + (u.pz || u.p) + "]" : "") + u.zh : "", star: Math.round(u.r / 10), stories: u.stories.map((i) => by[i]).filter(Boolean) })).filter((g) => g.stories.length);
       if (!filtered()) {
         // 不在任何角色底下的夥伴故事（遊戲的角色清單看不到）另外列一組，免得漏翻
         const seen = new Set(MENU.units.flatMap((u) => u.stories));
@@ -208,9 +210,12 @@
     const st = $(".state", el);
     st.className = "state " + j.state;
     st.textContent = { running: "進行中", done: "完成", error: "錯誤", cancelled: "已取消" }[j.state];
-    if (j.state === "running") setTimeout(() => poll(id), 1200);
-    else { $("button", el).remove(); loadChapters(); if (j.kind !== "export") loadGlossary(); }
+    if (j.restart) restarting[id] = true;
+    if (j.state === "running") setTimeout(() => poll(id).catch(() => restarting[id] && waitRestart()), 1200);
+    else if (j.restart) waitRestart();
+    else { $("button", el).remove(); loadChapters(); if (j.kind !== "export") loadGlossary(); if (j.kind === "update") loadUpdate(); }
   }
+  const restarting = {};
   $("#bGloss").onclick = () => !settings.engine_ready ? (alert("翻譯引擎尚未設定完成：" + settings.engine_desc), showTab("settings")) : startJob("/api/glossary/build", { ids: [...selected], refs: settings.refs || "" });
   $("#bTrans").onclick = () => {
     if (!settings.engine_ready) { alert("翻譯引擎尚未設定完成：" + settings.engine_desc + "\n請到「設定」分頁設定。"); showTab("settings"); return; }
@@ -397,5 +402,119 @@
     $("#sInfo").textContent = "已儲存。目前引擎：" + settings.engine_desc;
   });
 
+  // ------------------------------------------------------------ 自動更新（程式與劇本分開）
+  const KIND = { program: "程式", scripts: "劇本" };
+  let UPD = null;
+  const ver = (v) => (v && v.sha ? (v.date || "日期不明") + "（" + v.sha.slice(0, 7) + "）" : "未知");
+  const fmtTime = (t) => new Date(t * 1000).toLocaleString("zh-TW", { hour12: false });
+  async function loadUpdate(fn) {
+    try { UPD = await (fn ? fn() : api("/api/update")); } catch (e) { if (fn) alert(e.message); return; }
+    renderUpdate();
+    // 檢查中，或剛啟動、自動檢查還沒跑完：稍後再讀一次
+    if (UPD.checking || (!UPD.checked_at && !UPD.error && (UPD.enabled.program || UPD.enabled.scripts))) setTimeout(() => loadUpdate(), 3000);
+  }
+  function renderUpdate() {
+    const u = UPD, kinds = ["program", "scripts"].filter((k) => u[k].notify);
+    const bar = $("#updBar");
+    bar.hidden = !kinds.length;
+    bar.innerHTML = kinds.map((k) => "<span>" + KIND[k] + "有新版本 " + ver(u[k].latest) + (u[k].items.length ? "（" + u[k].items.length + " 項更新）" : "") +
+      ' <button class="btn tiny" data-upd="' + k + '">查看更新</button></span>').join("");
+    $('.tabs button[data-tab="settings"]').classList.toggle("dot", kinds.length > 0);
+    const row = (k) => {
+      const r = u[k];
+      let st = "";
+      if (r.available) st = '<b class="new">有新版本：' + ver(r.latest) + "</b>" + (r.skipped ? '<span class="muted">（已略過）</span>' : "") +
+        ' <button type="button" class="btn tiny" data-upd="' + k + '">查看更新</button>';
+      else if (u.checked_at) st = '<span class="okc">已是最新</span>';
+      if (r.rollback) st += ' <button type="button" class="btn tiny" data-rb="' + k + '">還原上一版</button>';
+      return '<div class="vrow"><span class="vk">' + KIND[k] + "版本</span><span>" + ver(r.current) + "</span>" + st + "</div>";
+    };
+    $("#updBox").innerHTML = "<legend>版本與更新</legend>" + row("program") + row("scripts") +
+      '<div class="vrow">' + ["program", "scripts"].map((k) => '<label class="chk"><input type="checkbox" data-en="' + k + '"' + (u.enabled[k] ? " checked" : "") + "> 自動檢查" + KIND[k] + "更新</label>").join("") + "</div>" +
+      '<div class="vrow"><button type="button" class="btn small" id="updCheck"' + (u.checking || u.busy ? " disabled" : "") + ">" + (u.checking ? "檢查中…" : "立即檢查") + "</button>" +
+      '<span class="muted">' + (u.checked_at ? "上次檢查：" + fmtTime(u.checked_at) : "尚未檢查") + "</span>" + (u.error ? '<span class="bad">' + esc(u.error) + "</span>" : "") + "</div>" +
+      (u.mode === "git" ? '<p class="muted">這個資料夾是用 git 下載的：有新版本時請用 <code>git pull</code> 更新。</p>' : "") +
+      (u.mode === "unknown" ? '<p class="muted">無法判斷目前的版本（不是從 GitHub 下載的 ZIP）：更新時會以 GitHub 上的檔案為準，被取代的檔案會先備份。</p>' : "") +
+      '<p class="muted">開啟自動檢查時，啟動時和之後每天會檢查一次 GitHub 上的新版本（只讀取公開的專案資料，不會送出任何個人資料）。更新前會備份被取代的檔案，可以還原上一版。</p>';
+  }
+  function openUpdate(k) {
+    const r = UPD[k], d = $("#updDlg");
+    let h = "<h3>" + KIND[k] + "更新</h3><p>目前版本 " + ver(r.current) + " → 最新版本 <b>" + ver(r.latest) + "</b></p>";
+    if (r.items.length) h += '<div class="items">' + r.items.map((c) => '<div class="it"><div class="ih"><span class="d">' + esc(c.date) + "</span>" + esc(c.title) +
+      '<span class="muted">' + c.sha.slice(0, 7) + "</span></div>" + (c.items.length ? "<ul>" + c.items.map((x) => "<li>" + esc(x) + "</li>").join("") + "</ul>" : "") + "</div>").join("") + "</div>";
+    if (k === "scripts" && r.summary) {
+      const s = r.summary, T = s.titles || {};
+      const name = (i) => esc(i) + (T[i] ? "「" + esc(T[i]) + "」" : "");
+      const parts = [];
+      if (s.added.length) parts.push("新增 " + s.added.length + " 話");
+      if (s.modified.length) parts.push("修正 " + s.modified.length + " 話");
+      if (s.deleted.length) parts.push("移除 " + s.deleted.length + " 話");
+      if (s.glossary) parts.push("名詞表更新");
+      if (s.chapters) parts.push("章節標題更新");
+      if (parts.length) h += "<p><b>" + parts.join("、") + "</b></p>";
+      if (s.added.length || s.modified.length) h += "<details><summary>查看更新的各話</summary>" + (s.added.length ? "<p>新增：" + s.added.map(name).join("、") + "</p>" : "") +
+        (s.modified.length ? "<p>修正：" + s.modified.map(name).join("、") + "</p>" : "") + "</details>";
+      if (r.conflicts.length) h += '<div class="conf"><p>下列劇本你自己修改過（或自己翻譯過），預設<b>保留你的版本</b>；勾選的會換成新版（你的版本會備份）：</p>' +
+        '<label><input type="checkbox" id="confAll"> 全部換成新版</label>' + r.conflicts.map((p) => {
+          const id = p.replace(/^work\/zh\//, "").replace(/\.json$/, "");
+          return '<label><input type="checkbox" data-take="' + esc(p) + '"> ' + (/^\d+$/.test(id) ? name(+id) : esc(p)) + "</label>";
+        }).join("") + "</div>";
+    }
+    if (k === "program") {
+      h += '<p class="muted">更新完成後翻譯器會自動重新啟動。</p>';
+      if (r.local_changed && r.local_changed.length) h += '<p class="bad">下列程式檔你修改過，更新時會被取代（舊檔會備份）：' + r.local_changed.map(esc).join("、") + "</p>";
+    }
+    if (r.unknown_base) h += '<p class="muted">無法判斷目前的版本：會以 GitHub 上的檔案為準更新，被取代的檔案會先備份。</p>';
+    $(".body", d).innerHTML = h;
+    $(".btns", d).innerHTML = (UPD.mode === "git" ? '<span class="muted">請用 git pull 更新</span>' : '<button class="btn primary" data-act="apply">更新' + KIND[k] + "</button>") +
+      (r.skipped ? "" : '<button class="btn" data-act="skip">略過這個版本</button>') + '<button class="btn" data-act="close">關閉</button>';
+    d.dataset.kind = k;
+    d.showModal();
+  }
+  $("#updDlg").addEventListener("click", async (e) => {
+    const d = $("#updDlg"), k = d.dataset.kind;
+    if (e.target.id === "confAll") { $$("[data-take]", d).forEach((c) => (c.checked = e.target.checked)); return; }
+    const b = e.target.closest("[data-act]");
+    if (!b) return;
+    if (b.dataset.act === "close") d.close();
+    else if (b.dataset.act === "skip") { await loadUpdate(() => api("/api/update/skip", { kind: k })); d.close(); }
+    else if (b.dataset.act === "apply") {
+      const take = $$("[data-take]:checked", d).map((c) => c.dataset.take);
+      d.close();
+      startJob("/api/update/apply", { kind: k, take });
+    }
+  });
+  document.addEventListener("click", (e) => {
+    const u = e.target.closest("[data-upd]");
+    if (u) { openUpdate(u.dataset.upd); return; }
+    const rb = e.target.closest("[data-rb]");
+    if (rb) {
+      const k = rb.dataset.rb, r = UPD[k].rollback;
+      if (confirm("把" + KIND[k] + "還原到 " + r.time + " 更新前的版本 " + ver(r.from) + "？" + (k === "program" ? "\n完成後翻譯器會自動重新啟動。" : ""))) startJob("/api/update/rollback", { kind: k });
+      return;
+    }
+    if (e.target.id === "updCheck") { e.target.disabled = true; e.target.textContent = "檢查中…"; loadUpdate(() => api("/api/update/check", {})); }
+  });
+  $("#updBox").addEventListener("change", (e) => {
+    const k = e.target.dataset.en;
+    if (k) loadUpdate(() => api("/api/update/enabled", { [k]: e.target.checked }));
+  });
+  async function waitRestart() {
+    if ($(".restarting")) return;
+    const ov = document.createElement("div");
+    ov.className = "restarting"; ov.textContent = "翻譯器重新啟動中…";
+    document.body.append(ov);
+    await new Promise((r) => setTimeout(r, 3000));
+    for (let i = 0; i < 180; i++) {
+      try { await api("/api/update"); location.reload(); return; } catch (e) { /* 還在重新啟動 */ }
+      await new Promise((r) => setTimeout(r, 1000));
+    }
+    ov.textContent = "翻譯器沒有自動重新啟動，請關閉視窗後重新執行啟動器。";
+  }
+
   loadSettings().then(loadChapters);
+  loadUpdate();
+  setTimeout(() => loadUpdate(), 8000);      // 啟動時的自動檢查在伺服器啟動幾秒後才開始
+  setInterval(() => { if (!$("#updDlg").open) loadUpdate(); }, 10 * 60 * 1000);
+  if (location.hash === "#settings") showTab("settings");
 })();

@@ -14,5 +14,7 @@
  "temperature": 0.3,
  "batch_lines": 0,
  "ollama_think": "off",
- "media_cache_mb": 512
+ "media_cache_mb": 512,
+ "update_check_program": true,
+ "update_check_scripts": true
 }

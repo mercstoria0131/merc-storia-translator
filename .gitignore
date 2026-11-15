@@ -17,3 +17,6 @@ output/
 # 個人設定（翻譯引擎網址、模型等；API 金鑰另存在 ~/.config）
 work/settings.json
 work/*.before*.json
+
+# 自動更新的狀態與備份（每台電腦各自不同）
+work/.update/
