@@ -260,17 +260,20 @@
   // ------------------------------------------------------------------ 立繪
   const slots = {};
   document.querySelectorAll(".slot").forEach((el) => { slots[el.dataset.slot] = { el, node: null, cur: null }; });
-  const layoutOf = (type) => ACTRESS_LAYOUT[type] || ACTRESS_LAYOUT.Default;
+  // 夥伴全身圖（tex 為 "u<編號>"，含標成 Default 但改用夥伴圖的角色）整張畫進身體框，不是 1024×1024 圖集
+  const isUnitTex = (c) => typeof c.tex === "string" && c.tex[0] === "u";
+  const layoutOf = (c) => (isUnitTex(c) ? ACTRESS_LAYOUT.Scout : ACTRESS_LAYOUT[c.type]) || ACTRESS_LAYOUT.Default;
 
   function makeActress(c) {
-    const L = layoutOf(c.type);
+    const L = layoutOf(c);
     const [bx, by, bw, bh] = L.body;
     const node = document.createElement("div");
     node.className = "actress";
     node.style.width = bw + "px"; node.style.height = bh + "px";
     const body = document.createElement("div");
     body.className = "body";
-    body.style.cssText = "left:0;top:0;width:" + bw + "px;height:" + bh + "px;background-image:url(" + texUrl(c.tex) + ");background-position:" + (-bx) + "px " + (-by) + "px";
+    body.style.cssText = "left:0;top:0;width:" + bw + "px;height:" + bh + "px;background-image:url(" + texUrl(c.tex) + ");background-position:" + (-bx) + "px " + (-by) + "px" +
+      (isUnitTex(c) ? ";background-size:" + bw + "px " + bh + "px" : "");
     const face = document.createElement("div");
     face.className = "face";
     face.style.width = face.style.height = L.face + "px";
@@ -279,7 +282,7 @@
   }
 
   function placeActress(slot, node, c) {
-    const L = layoutOf(c.type);
+    const L = layoutOf(c);
     const [, , bw, bh] = L.body;
     const cy = c.type === "Navi" ? 320 : 400;          // Default/Scout 子物件 y=-80
     const x = SLOT_X[slot] + (c.off ? c.off[0] : 0);
@@ -291,7 +294,7 @@
   }
 
   function setFace(node, c) {
-    const L = layoutOf(c.type);
+    const L = layoutOf(c);
     const face = node.querySelector(".face");
     const slotPos = L.slots[c.expr];
     const src = c.ftex || c.tex;
@@ -344,7 +347,7 @@
   }
 
   function showEmotion(node, c) {
-    const L = layoutOf(c.type);
+    const L = layoutOf(c);
     const e = document.createElement("div");
     e.className = "emo";
     e.textContent = EMO[c.emo] || "";
