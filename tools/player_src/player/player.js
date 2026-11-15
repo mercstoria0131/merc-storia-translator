@@ -25,6 +25,7 @@
   let autoLv = 0, autoTimer = null;   // オート：0＝關閉，1～3＝箭頭數（越多越快）
   let typing = null;      // {timer, done()}
   let busy = false;       // 效果播放中
+  let autoSkipAt = -1, autoSkipTimer = null;   // 背景特效 autoSkip：時間已到、等台詞顯示完就前進的場景
   let started = false;
   const logItems = [];
   const playerName = () => store.get("player_name", lang === "ja" ? "ユウ" : "優");
@@ -173,6 +174,87 @@
     bgFront.style.transition = b.style.transition;
     bgFront.classList.remove("on");
     bgBack = bgFront; bgFront = b;
+  }
+
+  // ------------------------------------------------------------------ 背景特效
+  // 模糊／明暗／懷舊色＋飽和度／縮放移動；數值會一直沿用到下次指定。每一項先等 delay 秒，再從起始值在 duration 秒內
+  // 變到目標值；沒寫的起始值或目標值沿用目前狀態。懷舊色 type 0＝關（0、飽和度 1），type 1＝開（0.8、飽和度 0.5）。
+  // 深度 z > 0 只作用在背景，其餘連同角色一起（和特效前後的規則相同）。
+  const BGFX0 = { blur: 0, q: 1, sepia: 0, sat: 1, bright: 1, scale: 1, x: 0, y: 0, z: 50 };
+  let bgfx = Object.assign({}, BGFX0), bgfxJobs = [], bgfxRaf = 0;
+  function bgfxPlan(be, cur) {
+    const v = (x, d) => (x == null ? d : x);
+    const jobs = [];
+    const job = (p, keys) => jobs.push({ delay: (p.delay || 0) * 1000, dur: (p.duration || 0) * 1000, keys });
+    if (be.blur) { const b = be.blur; job(b, [["blur", v(b.startPower, cur.blur), v(b.power, cur.blur)], ["q", v(b.quality, cur.q), v(b.quality, cur.q)]]); }
+    if (be.bright) { const b = be.bright; job(b, [["bright", v(b.startPower, cur.bright), v(b.power, cur.bright)]]); }
+    if (be.sepia) {
+      const b = be.sepia;
+      const base = b.type === 0 ? [0, 1] : b.type === 1 ? [0.8, 0.5] : [cur.sepia, cur.sat];
+      job(b, [["sepia", v(b.startPower, cur.sepia), v(b.power, base[0])], ["sat", cur.sat, v(b.saturation, base[1])]]);
+    }
+    if (be.animation) {
+      const b = be.animation;
+      job(b, [["scale", v(b.startScale, cur.scale), v(b.scale, cur.scale)], ["x", v(b.startX, cur.x), v(b.x, cur.x)], ["y", v(b.startY, cur.y), v(b.y, cur.y)]]);
+    }
+    return jobs;
+  }
+  function bgfxDraw() {
+    const st = bgfx, f = [];
+    const blurPx = st.blur > 0 ? 3 * st.blur * Math.sqrt(Math.max(st.q, 1)) : 0;
+    if (blurPx > 0.05) f.push("blur(" + blurPx.toFixed(2) + "px)");
+    if (st.sat !== 1) f.push("saturate(" + st.sat.toFixed(3) + ")");
+    if (st.sepia > 0) f.push("sepia(" + st.sepia.toFixed(3) + ")");
+    if (st.bright !== 1) f.push("brightness(" + Math.max(0, st.bright).toFixed(3) + ")");
+    // 模糊時邊緣會透出黑底：稍微放大蓋掉
+    const sc = st.scale * (blurPx > 0.05 ? 1 + (2 * blurPx) / 640 : 1);
+    const tr = sc !== 1 || st.x || st.y ? "translate(" + st.x.toFixed(1) + "px," + (-st.y).toFixed(1) + "px) scale(" + sc.toFixed(4) + ")" : "";
+    const filter = f.join(" ");
+    const both = st.z <= 0;
+    for (const [el, on] of [[$("#bg"), true], [$("#chars"), both]]) {
+      el.style.filter = on ? filter : "";
+      el.style.transform = on ? tr : "";
+    }
+  }
+  function bgfxTick() {
+    bgfxRaf = 0;
+    const now = performance.now();
+    let live = false;
+    for (const j of bgfxJobs) {
+      const t = now - j.t0 - j.delay;
+      if (t < 0) { live = true; continue; }
+      const p = j.dur > 0 ? Math.min(1, t / j.dur) : 1;
+      for (const [k, a, b] of j.keys) bgfx[k] = a + (b - a) * p;
+      if (p < 1) live = true;
+    }
+    bgfxDraw();
+    if (live) bgfxRaf = requestAnimationFrame(bgfxTick); else bgfxJobs = [];
+  }
+  // 前一次還沒播完的特效直接跳到結果，再開始這一次；回傳全部播完需要的毫秒數
+  function bgfxFinish() {
+    for (const j of bgfxJobs) for (const [k, , b] of j.keys) bgfx[k] = b;
+    bgfxJobs = [];
+    if (bgfxRaf) { cancelAnimationFrame(bgfxRaf); bgfxRaf = 0; }
+  }
+  function bgfxApply(be) {
+    bgfxFinish();
+    if (be.z != null) bgfx.z = be.z;
+    const now = performance.now();
+    bgfxJobs = bgfxPlan(be, bgfx).map((j) => Object.assign(j, { t0: now }));
+    bgfxTick();
+    return Math.max(0, ...bgfxJobs.map((j) => j.delay + j.dur));
+  }
+  // 往回翻頁或從中間開始：依序套用到第 i 個場景為止的結果
+  function bgfxSetAt(i) {
+    bgfxFinish();
+    bgfx = Object.assign({}, BGFX0);
+    for (let k = 0; k <= i; k++) {
+      const be = D.scenes[k].be;
+      if (!be) continue;
+      if (be.z != null) bgfx.z = be.z;
+      for (const j of bgfxPlan(be, bgfx)) for (const [key, , b] of j.keys) bgfx[key] = b;
+    }
+    bgfxDraw();
   }
 
   // ------------------------------------------------------------------ 立繪
@@ -328,9 +410,14 @@
   }
   // 沒有台詞的場景原文是空的「」，不顯示
   const blank = (t) => !t || /^\s*[「『（(]?\s*[」』）)]?\s*$/.test(t);
+  // 劇本的台詞一律以「」包住整句，原版顯示時拿掉這對外層括號（訊息框、文字動畫、對話紀錄都一樣）
+  function unwrap(t) {
+    const x = (t || "").trim();
+    return x.length >= 2 && x[0] === "「" && x[x.length - 1] === "」" ? x.slice(1, -1) : t;
+  }
   function sceneText(s) {
     const t = lang === "ja" || !s.text_zh ? s.text : s.text_zh;
-    return blank(t) ? "" : t;
+    return blank(t) ? "" : unwrap(t);
   }
 
   function showText(s) {
@@ -351,7 +438,7 @@
     }
     if (lang === "both" && s.text_zh && !blank(s.text)) {
       const j = document.createElement("span"); j.className = "ja";
-      j.textContent = richText(s.text).map((c) => c.ch).join("").replace(/\n/g, " ");
+      j.textContent = richText(unwrap(s.text)).map((c) => c.ch).join("").replace(/\n/g, " ");
       box.appendChild(j);
     }
     // 名字牌
@@ -376,6 +463,65 @@
     typing = { finish: () => finish() };
     const t = setInterval(() => { if (i < spans.length) spans[i++].classList.add("v"); else finish(); }, Math.max(speed, 1));
     if (s.all || speed <= 0) finish();
+  }
+
+  // 文字動畫：場景有 textAnimation 時收起訊息框，台詞以白字置中顯示在畫面上，
+  // 字級＝size×2。Line：一行淡入 fadeIn 秒、再等 interval 秒才換下一行（空行不佔時間）；Character：逐字同樣規則。
+  // 點畫面先顯示全文，再點才進下一個場景。
+  let taTimers = [];
+  function hideTextAnim() {
+    taTimers.forEach(clearTimeout); taTimers = [];
+    const el = $("#tatext"); el.classList.remove("on"); el.innerHTML = "";
+  }
+  function showTextAnim(s, instant) {
+    hideTextAnim();
+    const ta = s.ta;
+    $("#window").className = "default empty";
+    $("#text").innerHTML = "";
+    $("#nameplate").classList.remove("on");
+    $("#nextIcon").classList.remove("on");
+    const el = $("#tatext");
+    el.style.fontSize = Math.round((ta.size || 12) * 2.2) + "px";
+    const byChar = ta.type === "Character";
+    const lines = [[]];
+    for (const c of richText(sceneText(s))) { if (c.ch === "\n") lines.push([]); else lines[lines.length - 1].push(c); }
+    const units = [];
+    let n = 0;
+    for (const ln of lines) {
+      const d = document.createElement("div"); d.className = "ln";
+      for (const c of ln) {
+        const sp = document.createElement("span"); sp.textContent = c.ch;
+        if (c.color) sp.style.color = c.color;
+        if (byChar) { sp.className = "c"; if (c.ch.trim()) units.push(sp); else sp.classList.add("v"); }
+        d.appendChild(sp); n++;
+      }
+      if (!ln.length) d.textContent = " ";
+      if (byChar || !ln.some((c) => c.ch.trim())) d.classList.add("v"); else units.push(d);
+      el.appendChild(d);
+    }
+    if (lang === "both" && s.text_zh && !blank(s.text)) {
+      const j = document.createElement("div"); j.className = "ja";
+      j.textContent = richText(unwrap(s.text)).map((c) => c.ch).join("").replace(/\n+/g, " ");
+      el.appendChild(j);
+    }
+    el.classList.add("on");
+    const finish = () => {
+      taTimers.forEach(clearTimeout); taTimers = [];
+      units.forEach((u) => { u.style.transition = "none"; u.classList.add("v"); });
+      if (typing && typing.ta) typing = null;
+      scheduleAuto(n);
+    };
+    if (typing) typing.finish();
+    typing = { finish, ta: true };
+    if (instant || s.all) { finish(); return; }
+    const fade = Math.max(0, ta.fadeIn || 0), gap = Math.max(0, ta.interval || 0);
+    let t = 0;
+    for (const u of units) {
+      u.style.transition = "opacity " + fade + "s linear";
+      taTimers.push(setTimeout(() => u.classList.add("v"), t * 1000));
+      t += fade + gap;
+    }
+    taTimers.push(setTimeout(finish, t * 1000));
   }
 
   // ------------------------------------------------------------------ 特效
@@ -586,11 +732,26 @@
     } else if (s.bgm) playBgm(s.bgm);
     $("#btnBack").classList.toggle("off", i === 0);
     busy = true;
+    hideTextAnim();
+    // 背景特效：往回翻頁或從中間開始時直接套用結果；淡入淡出的場景等畫面蓋住、換場景時才套用
+    autoSkipAt = -1; clearTimeout(autoSkipTimer);
+    const cover = s.fx === "Fade" || s.fx === "FadeStill";
+    let fxMs = 0;
+    const applyFx = () => { if (s.be && !opts.back && !opts.jump) fxMs = bgfxApply(s.be); };
+    if (opts.back || opts.jump) bgfxSetAt(i);
+    else if (!cover) applyFx();
     if (opts.back || s.fx === "None") stateAt(i, !opts.back);
     else {
-      const laterSS = !!s.ss && (s.fx === "Fade" || s.fx === "FadeStill");
-      await playEffect(s, (slow) => stateAt(i, true, slow, laterSS));
+      const laterSS = !!s.ss && cover;
+      await playEffect(s, (slow) => { stateAt(i, true, slow, laterSS); if (cover) applyFx(); });
       if (laterSS && idx === i) setSS(s, false);
+    }
+    // autoSkip：背景特效播完（而且台詞顯示完）就自動進到下一個場景，例如連續切換的插圖
+    if (s.be && s.be.autoSkip && !opts.back && idx === i) {
+      autoSkipTimer = setTimeout(() => {
+        if (idx !== i || !started) return;
+        if (typing || busy) autoSkipAt = i; else go(i + 1);
+      }, fxMs);
     }
     const tlName = s.tl && s.tl.length ? s.tl[0].name : null;
     const sameTL = tlName && curTL && curTLInfo && curTLInfo.name === tlName;
@@ -604,12 +765,13 @@
         let j = i + 1;
         while (j < D.scenes.length && hasTL(D.scenes[j], tlName)) j++;
         stopTimeline();
-        go(j);
+        go(j, { jump: true });
       } else go(i + 1);
       return;
     }
     busy = false;
-    showText(s);
+    if (s.ta && !["Scroll", "InputName", "BecameFriend"].includes(s.fx)) showTextAnim(s, opts.back);
+    else showText(s);
     if (!opts.back) addLog(s);
   }
 
@@ -647,7 +809,7 @@
   function addLog(s) {
     const t = sceneText(s);
     if (!t) return;
-    logItems.push({ n: speakerName(s), t: richText(t).map((c) => c.ch).join(""), j: lang !== "ja" && s.text_zh ? richText(s.text).map((c) => c.ch).join("") : "" });
+    logItems.push({ n: speakerName(s), t: richText(t).map((c) => c.ch).join(""), j: lang !== "ja" && s.text_zh ? richText(unwrap(s.text)).map((c) => c.ch).join("") : "" });
   }
   function openLog() {
     const list = $("#log .list"); list.innerHTML = "";
@@ -663,6 +825,11 @@
   const AUTO_WAIT = [null, [2600, 90], [1500, 55], [700, 28]];
   function scheduleAuto(n) {
     clearTimeout(autoTimer);
+    if (autoSkipAt === idx && idx >= 0) {     // autoSkip 的時間已到，台詞一顯示完就進下一個場景
+      const i = idx; autoSkipAt = -1;
+      autoTimer = setTimeout(() => { if (idx === i && !typing && !busy) go(i + 1); }, 0);
+      return;
+    }
     if (!autoLv) return;
     const w = AUTO_WAIT[autoLv];
     // 特效動畫（例如文字逐行出現）播完才計時
@@ -683,6 +850,7 @@
   const cycleAuto = () => setAuto((autoLv + 1) % 4);   // ▶ → ▶▶ → ▶▶▶ → 關閉
 
   function finishStory() {
+    hideTextAnim(); clearTimeout(autoSkipTimer); autoSkipAt = -1;
     if (curTL) { const t = curTL; curTL = null; curTLInfo = null; tlPlaying = false; $("#tlskip").classList.remove("on"); t.stop(); $("#ui").classList.remove("tl"); $("#tltext").classList.remove("on"); }
     setAuto(0);
     stopAllSe();
@@ -709,7 +877,7 @@
     $("#title").classList.add("gone");
     started = true;
     const at = Math.max(0, Math.min(D.scenes.length - 1, parseInt(qs.get("at") || "0", 10) || 0));
-    go(at);
+    go(at, at > 0 ? { jump: true } : {});
   });
   $("#stage").addEventListener("click", (e) => {
     if (e.target.closest("button,#log,#end,#title,a")) return;
@@ -728,7 +896,7 @@
   $("#btnLang").addEventListener("click", () => {
     lang = lang === "zh" ? "both" : lang === "both" ? "ja" : "zh";
     store.set("lang", lang); updateLangBtn();
-    if (idx >= 0) showText(D.scenes[idx]);
+    if (idx >= 0) { const s = D.scenes[idx]; if (s.ta && $("#tatext").classList.contains("on")) showTextAnim(s, true); else showText(s); }
     if (ssp && ssp.cur) ssp.setText(ssp.cur.tr, lang, playerName());
   });
   $("#log .close").addEventListener("click", () => $("#log").classList.remove("on"));

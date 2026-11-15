@@ -264,6 +264,11 @@ class Builder:
                 need_movie.add(ep["movieAssetName"])
             if s["textAnimation"]:
                 sc["ta"] = s["textAnimation"]
+            # 背景特效：模糊／明暗／懷舊色／縮放移動，數值沿用到下次指定
+            be = s.get("backgroundEffect")
+            if be:
+                sc["be"] = {k: be[k] for k in ("z", "autoSkip", "blur", "bright", "sepia", "animation")
+                            if be.get(k) is not None and be.get(k) is not False}
             if s["forceShowAllText"]:
                 sc["all"] = True
             # 特效名稱（assetsKeys 與 assetParams 一一對應）：由 SpriteStudio 播放器重現的特效不再用 CSS 近似

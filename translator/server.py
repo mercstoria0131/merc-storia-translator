@@ -164,8 +164,8 @@ def ensure_ui_assets():
 def ensure_story(sid):
     """播放器要讀 data/<id>.js 時：沒有或比譯文／名詞表舊就即時建立（只有劇本資料，素材不匯出）。回傳檔案路徑。"""
     path = os.path.join(OUTPUT, "data", "%d.js" % sid)
-    deps = [os.path.join(pipeline.ZH_DIR, "%d.json" % sid), pipeline.GLOSSARY_PATH, build_player.CHAPTERS_ZH] + \
-        pipeline._SCRIPT_DEPS
+    deps = [os.path.join(pipeline.ZH_DIR, "%d.json" % sid), pipeline.GLOSSARY_PATH, build_player.CHAPTERS_ZH,
+            build_player.__file__] + pipeline._SCRIPT_DEPS
     newest = max([os.path.getmtime(d) for d in deps if os.path.exists(d)] or [0])
     with STORY_LOCK:
         lk = STORY_LOCKS.setdefault(sid, threading.Lock())

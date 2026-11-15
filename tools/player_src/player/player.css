@@ -153,6 +153,16 @@ button { font: inherit; padding: 0; border: 0; background: none; cursor: pointer
 /* SpriteStudio 特效（player/spritestudio.js） */
 #ssfx { position: absolute; left: 0; top: 0; width: 1136px; height: 640px; display: none; pointer-events: none; }
 #ssfx.on { display: block; }
+/* 文字動畫：收起訊息框，白字置中，逐行／逐字淡入 */
+#tatext { position: absolute; inset: 0; display: none; flex-direction: column; align-items: center; justify-content: center; text-align: center; pointer-events: none;
+  color: #fff; line-height: 1.45; letter-spacing: 1px; -webkit-text-stroke: 3.5px rgba(70,56,47,.85); paint-order: stroke fill; text-shadow: 0 1px 3px rgba(40,30,25,.35); }
+#tatext.on { display: flex; }
+#tatext .ln { white-space: pre; opacity: 0; }
+#tatext .c { opacity: 0; }
+#tatext .ln.v, #tatext .c.v { opacity: 1; }
+#tatext .ja { font-size: 17px; line-height: 1.5; margin-top: 10px; max-width: 1000px; color: rgba(255,255,255,.92); -webkit-text-stroke-width: 2.5px; }
+#bg, #chars { transform-origin: 568px 320px; }
+#bg { position: absolute; inset: 0; }
 #healfx { position: absolute; left: 0; top: 0; width: 1136px; height: 640px; display: none; pointer-events: none; }
 #healfx.on { display: block; }
 #ui.tl { opacity: 0; pointer-events: none; }
