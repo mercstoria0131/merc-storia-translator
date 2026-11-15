@@ -224,7 +224,34 @@ class Effect:
                 out.append((prio, i, e))
             out.sort(key=lambda x: (x[0], x[1]))
             frames.append([x[2] for x in out])
-        return {"fps": a["FramePerSecond"], "n": a["CountFrame"], "f": frames}
+        out = {"fps": a["FramePerSecond"], "n": a["CountFrame"], "f": frames}
+        ud = self.user_data(anim_name)
+        if ud:
+            out["ud"] = ud
+        return out
+
+    def user_data(self, anim_name):
+        """動畫裡的 UserData 指令 [[格, 文字], ...]：遊戲依這些指令跳格、換動畫、播音效、等待點擊、解除故事的等待。"""
+        out = []
+        for p in self.anims[anim_name]["TableParts"]:
+            ud = p.get("UserData") or {}
+            vals = ud.get("TableValue") or []
+            for cv in ud.get("TableCodeValue") or []:
+                for c in cv.get("TableCode") or []:
+                    t = (vals[c >> 15].get("Text") or "") if (c >> 15) < len(vals) else ""
+                    if t:
+                        out.append([c & 0x7FFF, t])
+        return sorted(out, key=lambda x: x[0])
+
+    def sounds(self):
+        """UserData 指令用到的音效名稱（se#名稱、wait_touch#名稱#…）。"""
+        out = set()
+        for an in self.anims:
+            for _f, t in self.user_data(an):
+                a = t.split("#")
+                if a[0] in ("se", "wait_touch") and len(a) > 1 and a[1]:
+                    out.add(a[1])
+        return sorted(out)
 
     def anim_cells(self, anim_name):
         """這個動畫實際顯示過的 cell 名稱（key；依第一次出現排序）。"""

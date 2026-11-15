@@ -396,7 +396,9 @@ class GameData:
                 sc.setdefault("ssfx", []).append({
                     "name": n, "anim": a.get("animationName"), "texts": new,
                     "pos": (a.get("position") or [0, 0])[:2], "scale": (a.get("scale") or [1, 1])[:2],
-                    "times": a.get("playTimes", 1), "delay": a.get("delay", 0)})
+                    "times": a.get("playTimes", 1), "delay": a.get("delay", 0),
+                    "force": bool(a.get("forcePlay")), "reset": bool(a.get("frameReset")),
+                    "wait": bool(sc.get("waitTarget")) and sc.get("waitTarget") in (a.get("spriteStudioName"), n)})
         return d
 
     # ------------------------------------------------------------ assets

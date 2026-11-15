@@ -81,11 +81,13 @@ def _num(v):
 
 
 class TimelineExporter:
-    def __init__(self, gd, name):
+    def __init__(self, gd, name, prefab=None):
         self.gd = gd
         self.name = name                       # 例：main2_Endroll（不含 StoryTimeline_）
         deps = gd.catalog_deps("BundleAssets")
-        key = next((k for k in deps if k.endswith("/StoryTimeline_%s/StoryTimeline_%s.prefab" % (name, name))), None)
+        # prefab：直接指定 prefab（劇本的 RawPrefab 特效，沒有 Timeline，只有粒子與圖片）
+        suffix = "/%s/%s.prefab" % (prefab, prefab) if prefab else "/StoryTimeline_%s/StoryTimeline_%s.prefab" % (name, name)
+        key = next((k for k in deps if k.endswith(suffix) and "/Particle/" in k), None)
         if not key:
             raise KeyError("找不到 Timeline：%s" % name)
         paths = [os.path.join(gd.bdir, "BundleAssets", b) for b in deps[key]]
@@ -153,7 +155,8 @@ class TimelineExporter:
         self.materials, self.material_list = {}, []
         self.clips, self.clip_list = {}, []
         self._build_nodes()
-        tl = self._timeline()
+        # 沒有 PlayableDirector 的 prefab：一段沒有軌道、不會結束的時間軸（粒子持續播放）
+        tl = self._timeline() if self.director else [{"name": self.name, "tracks": [], "markers": [], "duration": 1e9}]
         data = {
             "name": self.name, "nodes": self.nodes, "sprites": self.sprite_list,
             "textures": self.texture_list, "meshes": self.mesh_list, "materials": self.material_list,
@@ -183,6 +186,10 @@ class TimelineExporter:
             go = self.ref(t["m_GameObject"], k)
             if any(self.typ(c) == "PlayableDirector" for c in self.components(go)):
                 root = k
+            elif root is None and k[0] in self.main:
+                root_any = k
+        if root is None:
+            root = locals().get("root_any")
         self.nodes = []
         self.node_of_go = {}
         self.animators = []
@@ -265,6 +272,13 @@ class TimelineExporter:
         self.sprites[key] = len(self.sprite_list)
         ent = {"name": t["m_Name"], "src": self._data_uri(sp.image), "w": rect["width"] / ppu,
                "h": rect["height"] / ppu, "px": piv["x"], "py": piv["y"]}
+        # 圖集裁掉透明邊的精靈圖：實際貼圖在精靈範圍內的位置與大小（比例，原點在左下）
+        rd = t.get("m_RD") or {}
+        tr, off = rd.get("textureRect"), rd.get("textureRectOffset")
+        if tr and off and rect["width"] and rect["height"] and (
+                abs(tr["width"] - rect["width"]) > 0.5 or abs(tr["height"] - rect["height"]) > 0.5):
+            ent["trim"] = [round(off["x"] / rect["width"], 4), round(off["y"] / rect["height"], 4),
+                           round(tr["width"] / rect["width"], 4), round(tr["height"] / rect["height"], 4)]
         it = image_texts(self.name).get(t["m_Name"])
         if it:
             ent["txt"], ent["style"] = it["text"], it.get("style", "outline")
@@ -474,7 +488,11 @@ class TimelineExporter:
         uv = t.get("UVModule", {})
         if uv.get("enabled"):
             out["sheet"] = {"x": uv.get("tilesX", 1), "y": uv.get("tilesY", 1),
-                            "frame": self._minmax(uv.get("frameOverTime")), "cycles": uv.get("cycles", 1)}
+                            "frame": self._minmax(uv.get("frameOverTime")), "cycles": uv.get("cycles", 1),
+                            "start": self._minmax(uv.get("startFrame"))}
+            if uv.get("mode") == 1:      # Sprites 模式：依序使用指定的精靈圖
+                spr = [self._sprite_index(self.ref(x.get("sprite"), key)) for x in uv.get("sprites") or []]
+                out["sheet"]["spr"] = [i for i in spr if i >= 0]
         for ck in self.components(go_key):
             if self.typ(ck) == "ParticleSystemRenderer":
                 rt = self.T(ck)
@@ -794,6 +812,17 @@ class TimelineExporter:
         out["markers"].sort(key=lambda m: m["t"])
         out["duration"] = t["m_FixedDuration"] if t.get("m_DurationMode") == 1 else end
         return out
+
+
+# 由播放器重現的劇本 RawPrefab 特效（其他仍以 CSS 近似）
+RAW_PREFABS = ("effect_background8", "Storyparts_decemberspecial_pe")
+
+
+def export_prefab(gd, name, out_dir):
+    """劇本的 RawPrefab 特效（BundleAssets/Particle/<名稱>/<名稱>.prefab）：用 Timeline 播放器播放其中的粒子與圖片。"""
+    ex = TimelineExporter(gd, name, prefab=name)
+    data = ex.export(out_dir)
+    return data, sorted(set(ex.warn))
 
 
 def export_timeline(gd, name, out_dir):

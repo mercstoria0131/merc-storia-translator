@@ -21,7 +21,7 @@
         const d = window.MERC_SS[name];
         const tex = Array.isArray(d.tex) ? d.tex : [d.tex];
         d.imgs = await Promise.all(tex.map((t) => loadImage(base + t)));
-        for (const k in d.anims) d.anims[k].thruSet = new Set(d.anims[k].thru || []);
+        for (const k in d.anims) { d.anims[k].thruSet = new Set(d.anims[k].thru || []); d.anims[k].name = k; }
         return d;
       })();
       loading[name].catch(() => { delete loading[name]; });
@@ -157,36 +157,113 @@
       this.tctx = this.tmp.getContext("2d");
       this.cur = null; this.raf = 0; this.token = 0;
     }
-    // info：{name, anim, pos, sc, n（播放次數，0＝無限）, delay}；opts：{base, tr, lang, playerName, toEnd}
+    // info：{name, anim, pos, sc, n（播放次數，0＝無限）, delay, fp, fr}；opts：{base, tr, lang, playerName, toEnd, on}
+    // opts.on：動畫指令（UserData）的回呼 {se(名稱), enableTap(), touch(區域或 null)}
+    // 同一特效接著出現時照原版：同一段動畫且沒有 fp（forcePlay）就接著播；換動畫時沒有 fr（frameReset）就從目前的格數接續
     // 回傳這個動畫顯示的台詞 [{ja, zh}]（給對話紀錄用）
     async play(info, opts) {
+      const prev = this.cur;
+      if (prev && !opts.toEnd && !prev.toEnd && prev.d.name === info.name && !info.fp && prev.a === prev.d.anims[info.anim]) {
+        prev.info = Object.assign({}, info, { n: prev.info.n });
+        prev.on = opts.on || {};
+        if (prev.enabled && prev.on.enableTap) prev.on.enableTap();
+        return [];
+      }
+      const keepFrame = prev && !opts.toEnd && prev.d.name === info.name && !info.fr ? prev.f : 0;
       const tok = ++this.token;
       let d;
       try { d = await load(info.name, opts.base); } catch (e) { console.warn("SpriteStudio 特效載入失敗：", info.name, e); this.stop(); return []; }
       if (tok !== this.token) return [];
       const a = d.anims[info.anim];
       if (!a) { console.warn("找不到 SpriteStudio 動畫：", info.name, info.anim); this.stop(); return []; }
-      this.cur = { d, a, info, t0: performance.now(), toEnd: !!opts.toEnd, cells: [], tint: new Map() };
+      this.cur = { d, a, info, toEnd: !!opts.toEnd, cells: [], tint: new Map(), on: opts.on || {},
+                   f: Math.min(keepFrame, a.n - 1), loops: 0, done: false, skip: false, touch: null, jumps: {} };
+      if (opts.on && opts.on.touch) opts.on.touch(null);
       await this.setText(opts.tr || {}, opts.lang, opts.playerName);
       if (tok !== this.token) return [];
       this.cv.classList.add("on");
       cancelAnimationFrame(this.raf);
-      this.cur.t0 = performance.now();
-      const loop = () => {
-        if (!this.cur || tok !== this.token) return;
-        const f = this.frameAt(performance.now());
-        this.draw(f.i);
-        if (!f.done) this.raf = requestAnimationFrame(loop);
-      };
-      loop();
+      const c = this.cur;
+      if (c.toEnd) { c.f = a.n - 1; c.done = true; this.draw(c.f); }
+      else {
+        c.t0 = performance.now() + (info.delay || 0) * 1000; c.stepped = 0;
+        this.userData(c.f);
+        const loop = () => {
+          if (this.cur !== c || tok !== this.token) return;
+          this.advance(performance.now());
+          this.draw(c.f);
+          if (!c.done) this.raf = requestAnimationFrame(loop);
+        };
+        loop();
+      }
       // 這個動畫顯示的台詞
       const seen = new Set(), out = [];
       for (const fr of a.f) for (const e of fr) {
-        const c = d.cells[e[1]];
-        if (c.txt && !seen.has(c.txt.text)) { seen.add(c.txt.text); out.push({ ja: c.txt.text, zh: (opts.tr || {})[c.txt.text] || "" }); }
+        const cl = d.cells[e[1]];
+        if (cl.txt && !seen.has(cl.txt.text)) { seen.add(cl.txt.text); out.push({ ja: cl.txt.text, zh: (opts.tr || {})[cl.txt.text] || "" }); }
       }
       return out;
     }
+    // 依經過時間一格一格往前，經過的格子執行動畫指令
+    advance(now) {
+      const c = this.cur;
+      if (!c || c.done || now < c.t0) return;
+      const want = Math.floor((now - c.t0) / 1000 * c.a.fps * (c.info.rate || 1));
+      let guard = 0;
+      while (c.stepped < want && !c.done && guard++ < 600) {
+        c.stepped++;
+        let f = c.f + 1;
+        if (f >= c.a.n) {
+          const times = c.info.n | 0;
+          if (times > 0 && ++c.loops >= times) { c.done = true; break; }
+          f = 0;
+        }
+        c.f = f;
+        this.userData(f);
+      }
+    }
+    // 動畫指令：jump_frame#格[#次數]、jump_anim#動畫#格[#次數]、se#音效、wait_touch#音效#x#y#寬#高、enable_tap_for_story
+    userData(f) {
+      const c = this.cur, ud = c.a.ud;
+      if (!ud) return;
+      for (const [uf, text] of ud) {
+        if (uf !== f) continue;
+        const p = text.split("#"), cmd = p[0];
+        if (cmd === "jump_frame") {
+          if (c.skip) { c.skip = false; continue; }      // 等待點擊被點下：略過下一個跳格指令，動畫往下播
+          const key = c.a.name + ":" + uf, limit = parseInt(p[2] || "0", 10) || 0;
+          if (limit > 0) { c.jumps[key] = (c.jumps[key] || 0) + 1; if (c.jumps[key] > limit) continue; }
+          c.f = Math.max(0, Math.min(c.a.n - 1, parseInt(p[1], 10) || 0));
+          return;
+        }
+        if (cmd === "jump_anim") {
+          const na = c.d.anims[p[1]];
+          if (!na) continue;
+          c.a = na; c.f = Math.max(0, Math.min(na.n - 1, parseInt(p[2] || "0", 10) || 0)); c.loops = 0; c.skip = false;
+          c.info = Object.assign({}, c.info, { anim: p[1], n: p.length > 3 ? (parseInt(p[3], 10) || 0) : 1 });
+          this.userData(c.f);
+          return;
+        }
+        if (cmd === "se") { if (c.on.se && p[1]) c.on.se(p[1]); }
+        else if (cmd === "wait_touch") {
+          c.touch = { se: p[1] || "", x: +p[2] || 0, y: +p[3] || 0, w: +p[4] || 0, h: +p[5] || 0 };
+          if (c.on.touch) c.on.touch(c.touch);
+        } else if (cmd === "enable_tap_for_story") { c.enabled = true; if (c.on.enableTap) c.on.enableTap(); }
+      }
+    }
+    // 點擊等待中的區域（舞台座標）：播音效並讓動畫往下播；回傳是否點中
+    tap(x, y) {
+      const c = this.cur, t = c && c.touch;
+      if (!t) return false;
+      // 區域以特效的位置為中心（y 向上），一單位＝舞台 2 px，和特效的位置換算相同
+      const info = c.info, cx = W / 2 + ((info.pos ? info.pos[0] : 0) + t.x) * 2, cy = H / 2 - ((info.pos ? info.pos[1] : 0) + t.y) * 2;
+      if (Math.abs(x - cx) > t.w || Math.abs(y - cy) > t.h) return false;
+      c.touch = null; c.skip = true;
+      if (c.on.touch) c.on.touch(null);
+      if (c.on.se && t.se) c.on.se(t.se);
+      return true;
+    }
+    waitingTouch() { return !!(this.cur && this.cur.touch); }
     async setText(tr, lang, playerName) {
       const c = this.cur; if (!c) return;
       c.tr = tr; c.lang = lang;
@@ -201,22 +278,13 @@
       if (this.cur !== c) return;
       c.cells = want.map((t, i) => (t ? textCanvas(c.d, c.d.cells[i], t) : null));
       c.tint = new Map();
-      if (!this.raf || this.frameAt(performance.now()).done) this.draw(this.frameAt(performance.now()).i);
-    }
-    frameAt(now) {
-      const c = this.cur, a = c.a, N = a.n, times = c.info.n | 0;
-      if (c.toEnd) return { i: N - 1, done: true };
-      const t = (now - c.t0) / 1000 - (c.info.delay || 0);
-      const f = Math.max(0, Math.floor(t * a.fps * (c.info.rate || 1)));
-      if (times <= 0) return { i: f % N, done: false };
-      if (f >= N * times) return { i: N - 1, done: true };
-      return { i: f % N, done: false };
+      if (!this.raf || c.done) this.draw(c.f);
     }
     remaining() {
-      const c = this.cur; if (!c || c.toEnd) return 0;
-      const times = c.info.n | 0; if (times <= 0) return 0;
-      const end = c.t0 + ((c.info.delay || 0) + c.a.n * times / (c.a.fps * (c.info.rate || 1))) * 1000;
-      return Math.max(0, end - performance.now());
+      const c = this.cur; if (!c || c.toEnd || c.done) return 0;
+      const times = c.info.n | 0; if (times <= 0 || c.a.ud) return 0;
+      const left = c.a.n * (times - c.loops) - c.f - 1;
+      return Math.max(0, left / (c.a.fps * (c.info.rate || 1)) * 1000 + Math.max(0, c.t0 - performance.now()));
     }
     // 遮罩：不透明度是門檻，遮罩貼圖的 alpha 大於門檻的地方才遮住（不透明度 0＝整個 cell 都遮住；
     // 漸層的遮罩貼圖配合不透明度變化，就是由一側慢慢擦出來的效果）
@@ -234,11 +302,13 @@
       c.tint.set(k, cv);
       return cv;
     }
-    finish() { if (this.cur) { this.cur.toEnd = true; this.draw(this.cur.a.n - 1); } }
+    finish() { const c = this.cur; if (c && !c.a.ud) { c.toEnd = c.done = true; c.f = c.a.n - 1; this.draw(c.f); } }
     stop() {
+      const c = this.cur;
       this.token++; cancelAnimationFrame(this.raf); this.raf = 0; this.cur = null;
       this.ctx.setTransform(1, 0, 0, 1, 0, 0); this.ctx.clearRect(0, 0, W, H);
       this.cv.classList.remove("on");
+      if (c && c.touch && c.on.touch) c.on.touch(null);
     }
     draw(fi) {
       const c = this.cur; if (!c) return;

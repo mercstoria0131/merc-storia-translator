@@ -199,6 +199,20 @@ class Builder:
         except OSError:
             return {"se": [], "bgm": []}
 
+    def asset_prefab(self, name):
+        """劇本的 RawPrefab 粒子特效（tools/timeline.py export_prefab）→ assets/prefab/<名稱>/tl.js。"""
+        d = os.path.join(OUT, "assets", "prefab", name)
+        js = os.path.join(d, "tl.js")
+        if not os.path.exists(js) or os.path.getmtime(js) < os.path.getmtime(os.path.join(HERE, "timeline.py")):
+            def run():
+                from timeline import export_prefab
+                self.log("  匯出粒子特效 %s" % name)
+                _data, warn = export_prefab(self.g, name, d)
+                for w in warn:
+                    self.log("    ! " + w)
+                return True
+            self._once("prefab:" + name, run)
+
     def asset_ss(self, name):
         """SpriteStudio 特效（tools/spritestudio.py）→ assets/ss/<名稱>/ss.js＋tex0.png。"""
         d = os.path.join(OUT, "assets", "ss", name)
@@ -226,7 +240,7 @@ class Builder:
         pos_table = self.g.master()["actressPosition"]
         zh_lines = (zh or {}).get("lines", {})
         need_bg, need_tex, need_bgm, need_se, need_movie, need_unit = set(), set(), set(), set(), set(), set()
-        need_tl = set()
+        need_tl, need_raw = set(), set()
         tl_tr = {}       # 演出名稱 → 全部譯文（跨場景共用）
         need_ss, ss_tr = set(), {}   # SpriteStudio 特效名稱；特效名稱 → 圖上台詞的譯文
         scenes = []
@@ -273,11 +287,20 @@ class Builder:
                 sc["all"] = True
             # 特效名稱（assetsKeys 與 assetParams 一一對應）：由 SpriteStudio 播放器重現的特效不再用 CSS 近似
             ak, ap = s["assetsKeys"] or [], s.get("assetParams") or []
+            from timeline import RAW_PREFABS
             if len(ak) == len(ap):
                 import spritestudio
                 ak = [k for k, a in zip(ak, ap)
                       if not (a.get("assetType") == "EffectSpriteStudio"
-                              and spritestudio.supported(a.get("assetName"), a.get("animationName")))]
+                              and spritestudio.supported(a.get("assetName"), a.get("animationName")))
+                      and not (a.get("assetType") == "RawPrefab" and a.get("assetName") in RAW_PREFABS)]
+            # RawPrefab 粒子特效：位置、縮放；深度（position.z）大於 0 畫在角色後面
+            raw = [{"name": a["assetName"], "pos": (a.get("position") or [0, 0, 0])[:2],
+                    "sc": (a.get("scale") or [1, 1])[:2], "z": (a.get("position") or [0, 0, 0])[2]}
+                   for a in ap if a.get("assetType") == "RawPrefab" and a.get("assetName") in RAW_PREFABS]
+            if raw:
+                sc["raw"] = raw
+                need_raw.update(r["name"] for r in raw)
             keys = [k for k in ak if k]
             if keys:
                 sc["fxa"] = keys
@@ -341,8 +364,19 @@ class Builder:
                     # 深度（position.z）：大於 0 畫在角色後面（例如ぱっぱかぱん的放射光），其餘畫在角色前面（集中線等）
                     z = next(((a.get("position") or [0, 0, 0])[2] for a in s.get("assetParams") or []
                               if a.get("assetName") == e["name"]), 0)
-                    lst.append({"name": e["name"], "anim": e["anim"], "pos": e["pos"], "sc": e["scale"],
-                                "n": e["times"], "delay": e["delay"], "z": z})
+                    it = {"name": e["name"], "anim": e["anim"], "pos": e["pos"], "sc": e["scale"],
+                          "n": e["times"], "delay": e["delay"], "z": z}
+                    # 同一特效接續播放的規則：forcePlay＝同一段動畫也重播；frameReset＝換動畫時從第 0 格開始
+                    # wait：這個場景是 waitTarget，動畫送出 enable_tap_for_story 之前不能點擊前進
+                    for k, o in (("force", "fp"), ("reset", "fr"), ("wait", "wait")):
+                        if e.get(k):
+                            it[o] = True
+                    lst.append(it)
+                    try:      # 動畫指令（UserData）播放的音效
+                        import spritestudio
+                        need_se.update(spritestudio.effect(self.g, e["name"]).sounds())
+                    except (KeyError, OSError):
+                        pass
                 sc["ss"] = lst
             scenes.append(sc)
         if self.media == "files":
@@ -357,6 +391,8 @@ class Builder:
                 t["tr"] = tl_tr.get(t["name"], {})
         for name in need_ss:
             self.asset_ss(name)
+        for name in need_raw:
+            self.asset_prefab(name)
         for name in need_tl:
             meta_tl = self.asset_timeline(name)
             need_se.update(meta_tl.get("se", []))

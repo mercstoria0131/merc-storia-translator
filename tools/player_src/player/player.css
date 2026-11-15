@@ -5,6 +5,7 @@ body { font-family: "Huninn", "RocknRoll One", "PingFang TC", "Hiragino Maru Got
 #viewport { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center; }
 #stage { position: relative; width: 1136px; height: 640px; overflow: hidden; background: #000; transform-origin: center center; flex: none; }
 #stage * { box-sizing: border-box; }
+#stage.sstouch { cursor: pointer; }
 button { font: inherit; padding: 0; border: 0; background: none; cursor: pointer; }
 
 #shake { position: absolute; inset: 0; }
@@ -39,6 +40,7 @@ button { font: inherit; padding: 0; border: 0; background: none; cursor: pointer
 
 #ui { position: absolute; inset: 0; transition: opacity .25s; }
 #ui.hidden { opacity: 0; pointer-events: none; }
+#ui.still #menu, #ui.still #autoInd { visibility: hidden; }
 
 /* 名字牌 CharacterActressName：300x40，位於說話者位置、y=400 */
 #nameplate { position: absolute; top: 380px; width: 300px; height: 40px; margin-left: -150px; display: none;
@@ -153,6 +155,7 @@ button { font: inherit; padding: 0; border: 0; background: none; cursor: pointer
 /* SpriteStudio 特效（player/spritestudio.js） */
 #ssfx { position: absolute; left: 0; top: 0; width: 1136px; height: 640px; display: none; pointer-events: none; }
 #ssfx.on { display: block; }
+.rawfx { position: absolute; left: 0; top: 0; width: 1136px; height: 640px; pointer-events: none; transform-origin: center center; }
 /* 文字動畫：收起訊息框，白字置中，逐行／逐字淡入 */
 #tatext { position: absolute; inset: 0; display: none; flex-direction: column; align-items: center; justify-content: center; text-align: center; pointer-events: none;
   color: #fff; line-height: 1.45; letter-spacing: 1px; -webkit-text-stroke: 3.5px rgba(70,56,47,.85); paint-order: stroke fill; text-shadow: 0 1px 3px rgba(40,30,25,.35); }

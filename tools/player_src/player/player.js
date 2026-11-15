@@ -108,12 +108,14 @@
       for (const k in s.ch) { loadImg(texUrl(s.ch[k].tex)); if (s.ch[k].ftex) loadImg(texUrl(s.ch[k].ftex)); }
       for (const t of s.tl || []) if (window.MercTimeline) MercTimeline.preload(t.name, tlBase(t.name));
       for (const t of s.ss || []) if (window.MercSS) MercSS.load(t.name, ssBase(t.name)).catch(() => {});
+      for (const t of s.raw || []) if (window.MercTimeline) MercTimeline.preload(t.name, rawBase(t.name));
     }
   }
   function loadImg(u) { if (!imgCache[u]) { const im = new Image(); im.src = u; imgCache[u] = im; } return imgCache[u]; }
   const texUrl = (t) => "assets/chara/" + t + ".webp";
   const tlBase = (n) => "assets/timeline/" + encodeURIComponent(n) + "/";
   const ssBase = (n) => "assets/ss/" + encodeURIComponent(n) + "/";
+  const rawBase = (n) => "assets/prefab/" + encodeURIComponent(n) + "/";
 
   // ------------------------------------------------------------------ 音訊
   const audio = { bgm: null, bgmName: "", se: {}, unlocked: false };
@@ -314,10 +316,10 @@
   }
 
   function renderChars(s, animate) {
-    const hide = s.fx === "Still" || s.fx === "FadeStill";
+    // Still／FadeStill：角色照常顯示，只收起畫面上的按鈕（見 stateAt）
     for (const name of ["left", "center", "right"]) {
       const S = slots[name];
-      const c = hide ? null : s.ch[name];
+      const c = s.ch[name];
       if (!c) {
         if (S.node) { const n = S.node; S.node = null; S.cur = null; n.style.opacity = "0"; setTimeout(() => n.remove(), 300); }
         continue;
@@ -378,21 +380,62 @@
   // 畫成圖片的台詞：中文模式改畫譯文；顯示的台詞也記到對話紀錄
   const ssp = window.MercSS ? new MercSS.SSPlayer($("#ssfx")) : null;
   const healp = window.MercSS ? new MercSS.SSPlayer($("#healfx")) : null;   // 畫面效果 Heal（癒術）
+  // ssWait：waitTarget 場景的特效送出 enable_tap_for_story 之前，點畫面不會進到下一個場景
+  let ssWait = false;
+  const ssOn = {
+    se: (name) => playSe({ name, type: "Play", n: 1, iv: 0, delay: 0, fi: 0, fo: 0 }),
+    enableTap: () => { if (!ssWait) return; ssWait = false; if (autoLv && !typing && !busy) scheduleAuto(0); },
+    touch: (t) => $("#stage").classList.toggle("sstouch", !!t),
+  };
   function setSS(s, toEnd) {
     if (!ssp) return;
     const info = s.ss && s.ss[0];
     if (!info) { ssp.stop(); return; }
+    if (!toEnd && info.wait) ssWait = true;
     // 原版依特效的深度決定前後：z > 0 在背景與角色之間，其餘在角色前面
     const cv = $("#ssfx");
     if ((info.z || 0) > 0) $("#chars").before(cv); else $("#weather").after(cv);
     const tr = (D.ss_tr || {})[info.name] || {};
-    ssp.play(info, { base: ssBase(info.name), tr, lang, playerName: playerName(), toEnd }).then((texts) => {
+    ssp.play(info, { base: ssBase(info.name), tr, lang, playerName: playerName(), toEnd, on: ssOn }).then((texts) => {
       if (toEnd) return;
       for (const t of texts) {
         const show = lang === "ja" || !t.zh ? t.ja : t.zh;
         logItems.push({ n: "", t: show.replace(/<name>/g, playerName()), j: lang !== "ja" && t.zh ? t.ja : "" });
       }
     });
+  }
+
+  // ------------------------------------------------------------------ RawPrefab 粒子特效（以 player/timeline.js 播放）
+  // 連續場景用同一個特效時接著播；位置與縮放依劇本，深度 z > 0 畫在背景與角色之間，其餘畫在角色前面
+  const rawFx = new Map();     // 名稱 → {cv, tl}
+  function setRaw(s) {
+    const want = new Map((s && s.raw ? s.raw : []).map((r) => [r.name, r]));
+    for (const [name, it] of rawFx) {
+      if (want.has(name)) continue;
+      rawFx.delete(name); it.dead = true;
+      if (it.tl) it.tl.stop();
+      it.cv.remove();
+    }
+    if (!window.MercTimeline) return;
+    for (const [name, r] of want) {
+      let it = rawFx.get(name);
+      if (!it) {
+        const cv = document.createElement("canvas");
+        cv.width = 1136; cv.height = 640; cv.className = "rawfx";
+        it = { cv, tl: null, dead: false };
+        rawFx.set(name, it);
+        const me = it;
+        MercTimeline.create({ name, base: rawBase(name), canvas: cv, tr: {}, lang, playerName: playerName(),
+                              hooks: { text() {}, bgm() {}, se() {}, wait() {} } })
+          .then((tl) => { if (me.dead) { tl.stop(); return; } me.tl = tl; tl.play(); })
+          .catch((e) => console.warn("粒子特效載入失敗：", name, e));
+      }
+      const sc = r.sc || [1, 1], pos = r.pos || [0, 0];
+      it.cv.style.transform = "translate(" + pos[0] * 2 + "px," + -pos[1] * 2 + "px) scale(" + sc[0] + "," + sc[1] + ")";
+      // 角色前面的粒子再疊在 SpriteStudio 特效（例如整張插畫）之上
+      const ss = $("#ssfx"), front = ss.compareDocumentPosition($("#weather")) & Node.DOCUMENT_POSITION_PRECEDING;
+      if ((r.z || 0) > 0) $("#chars").before(it.cv); else (front ? ss : $("#weather")).after(it.cv);
+    }
   }
 
   // ------------------------------------------------------------------ 文字
@@ -717,6 +760,9 @@
     setBg(s.bg, slowBg || s.fx === "CrossFade");
     renderChars(s, animate);
     setWeather(s.fxa);   // 由 SpriteStudio 播放器重現的特效已在匯出時從 fxa 去掉，其餘用 CSS 近似
+    setRaw(s);
+    // Still／FadeStill：一張靜止的畫面，右側的 MENU 等按鈕收起來
+    $("#ui").classList.toggle("still", s.fx === "Still" || s.fx === "FadeStill");
     if (laterSS) { if (ssp) ssp.stop(); }
     else setSS(s, !animate);         // 往回翻頁：直接顯示動畫最後一格
   }
@@ -735,6 +781,7 @@
     } else if (s.bgm) playBgm(s.bgm);
     $("#btnBack").classList.toggle("off", i === 0);
     busy = true;
+    ssWait = false;
     hideTextAnim();
     // 背景特效：往回翻頁或從中間開始時直接套用結果；淡入淡出的場景等畫面蓋住、換場景時才套用
     autoSkipAt = -1; clearTimeout(autoSkipTimer);
@@ -782,6 +829,7 @@
     if (curTL && tlPlaying) { tlTap(); return; }
     if (!started || busy) return;
     if (typing) { typing.finish(); return; }
+    if (ssWait) return;
     go(idx + 1);
   }
   function back() { if (!started || busy || idx <= 0) return; go(idx - 1, { back: true }); }
@@ -789,6 +837,7 @@
   function fastNext() {
     if (!started || busy || $("#end").classList.contains("on")) return;
     if (typing) typing.finish();
+    if (ssWait) return;
     go(idx + 1);
   }
 
@@ -830,13 +879,13 @@
     clearTimeout(autoTimer);
     if (autoSkipAt === idx && idx >= 0) {     // autoSkip 的時間已到，台詞一顯示完就進下一個場景
       const i = idx; autoSkipAt = -1;
-      autoTimer = setTimeout(() => { if (idx === i && !typing && !busy) go(i + 1); }, 0);
+      autoTimer = setTimeout(() => { if (idx === i && !typing && !busy && !ssWait) go(i + 1); }, 0);
       return;
     }
     if (!autoLv) return;
     const w = AUTO_WAIT[autoLv];
     // 特效動畫（例如文字逐行出現）播完才計時
-    autoTimer = setTimeout(() => { if (autoLv && !typing && !busy) go(idx + 1); }, w[0] + n * w[1] + (ssp ? ssp.remaining() : 0));
+    autoTimer = setTimeout(() => { if (autoLv && !typing && !busy && !ssWait) go(idx + 1); }, w[0] + n * w[1] + (ssp ? ssp.remaining() : 0));
   }
   function setAuto(lv) {
     autoLv = lv;
@@ -854,6 +903,7 @@
 
   function finishStory() {
     hideTextAnim(); clearTimeout(autoSkipTimer); autoSkipAt = -1;
+    setRaw(null);
     if (curTL) { const t = curTL; curTL = null; curTLInfo = null; tlPlaying = false; $("#tlskip").classList.remove("on"); t.stop(); $("#ui").classList.remove("tl"); $("#tltext").classList.remove("on"); }
     setAuto(0);
     stopAllSe();
@@ -886,6 +936,12 @@
     if (e.target.closest("button,#log,#end,#title,a")) return;
     if ($("#ui").classList.contains("hidden")) { $("#ui").classList.remove("hidden"); return; }
     if ($("#menu").classList.contains("open")) { $("#menu").classList.remove("open"); return; }
+    // 特效等待點擊（例如點戒指）：點中指定區域才讓動畫往下播
+    if (ssp && ssp.waitingTouch() && started && !busy) {
+      const r = stage.getBoundingClientRect();
+      ssp.tap((e.clientX - r.left) / r.width * 1136, (e.clientY - r.top) / r.height * 640);
+      return;
+    }
     next();
   });
   $("#tlskip").addEventListener("click", (e) => { e.stopPropagation(); tlAskSkip(); });

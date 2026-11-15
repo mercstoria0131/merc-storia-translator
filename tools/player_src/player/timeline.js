@@ -201,7 +201,8 @@ void main(){
     blend(mode) {
       const gl = this.gl;
       switch (mode) {
-        case "add": gl.blendFunc(gl.ONE, gl.ONE); break;
+        // 加算只加顏色、不加不透明度：畫布在網頁上合成時，加算的部分會真正加到底下的畫面上（白底上看不出來）
+        case "add": gl.blendFuncSeparate(gl.ONE, gl.ONE, gl.ZERO, gl.ONE); break;
         case "mul": case "overlay": gl.blendFunc(gl.DST_COLOR, gl.ONE_MINUS_SRC_ALPHA); break;
         case "screen": gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_COLOR); break;
         default: gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
@@ -294,6 +295,8 @@ void main(){
             case 18: p = [(r() - 0.5) * sh.box[0], (r() - 0.5) * sh.box[1], 0]; d = [0, 0, 1]; break;
             default: { const u = r() * 2 - 1, th = r() * Math.PI * 2, s = Math.sqrt(1 - u * u); d = [s * Math.cos(th), s * Math.sin(th), u]; }
           }
+          // 形狀的縮放（盒子類已直接用 box 當尺寸）：例如半徑 1 的圓縮放成 500×300 的橢圓
+          if (![5, 15, 16, 18].includes(sh.type) && sh.box) p = [p[0] * sh.box[0], p[1] * sh.box[1], p[2] * sh.box[2]];
           if (sh.rdir > 0) { const u = r() * 2 - 1, th = r() * Math.PI * 2, s = Math.sqrt(1 - u * u); const rd = [s * Math.cos(th), s * Math.sin(th), u]; d = d.map((v, i) => lerp(v, rd[i], sh.rdir)); }
           if (sh.rot[0] || sh.rot[1] || sh.rot[2]) { const Q = trs([0, 0, 0], qeuler(sh.rot[0], sh.rot[1], sh.rot[2]), [1, 1, 1]); p = xf(Q, p[0], p[1], p[2]); d = xf(Q, d[0], d[1], d[2]); }
           p = [p[0] + sh.pos[0], p[1] + sh.pos[1], p[2] + sh.pos[2]];
@@ -305,12 +308,17 @@ void main(){
           p = xf(M, p[0], p[1], p[2]);
           const o = xf(M, 0, 0, 0), v2 = xf(M, vel[0], vel[1], vel[2]); vel = [v2[0] - o[0], v2[1] - o[1], v2[2] - o[2]];
         }
-        this.parts.push({ age: 0, life, p, v: vel, size: mm(ps.size, tn, rr[2]) * (ps.space === 1 ? scale : 1), rot: mm(ps.rot0, tn, rr[3]), rs: rr[4], col: mmgrad(ps.color, tn, rr[5], rr[6]), r: rr });
+        this.parts.push({ age: 0, life, p, v: vel, size: mm(ps.size, tn, rr[2]) * (ps.space === 1 ? scale : 1), rot: mm(ps.rot0, tn, rr[3]) * 180 / Math.PI, rs: rr[4], col: mmgrad(ps.color, tn, rr[5], rr[6]), r: rr });
       }
     }
     step(dt, M, scale) {
       const ps = this.ps;
       if (dt <= 0) return;
+      if (!this.prewarmed) {
+        this.prewarmed = true;
+        // Prewarm：循環的粒子一開始就像已經播了一整輪
+        if (ps.prewarm && ps.loop && ps.dur > 0) for (let k = 0, n = Math.ceil(ps.dur * 30); k < n; k++) this.step(1 / 30, M, scale);
+      }
       dt *= ps.speed || 1;
       const prevT = this.t; this.t += dt;
       const playing = ps.loop || this.t <= ps.dur;
@@ -320,7 +328,9 @@ void main(){
         for (let bi = 0; bi < ps.bursts.length; bi++) {
           const b = ps.bursts[bi];
           const cycle = ps.dur > 0 ? Math.floor(this.t / ps.dur) : 0;
-          for (let c = 0; c < Math.max(1, b.cycles); c++) {
+          // cycles 0＝無限次：在這一輪內每隔 iv 秒爆發一次
+          const nc = b.cycles > 0 ? b.cycles : Math.max(1, Math.ceil(((ps.dur || 0) - b.t) / Math.max(0.01, b.iv || 0.01)));
+          for (let c = 0; c < nc; c++) {
             const bt = cycle * (ps.dur || 0) + b.t + c * (b.iv || 0);
             const key = cycle + ":" + bi + ":" + c;
             if (bt <= this.t && bt > prevT - 1e-6 && !this.bursted.has(key)) { this.bursted.add(key); this.spawn(Math.round(mm(b.n, tn, this.r())), M, scale); }
@@ -770,7 +780,7 @@ void main(){
       const mi = this.matInfo(R.mat, s);
       const Mt = mi.M;
       const tk = Mt && (Mt.tex._MainTex || Object.values(Mt.tex)[0]);
-      const tex = tk ? this.texTex[tk.tex] : this.gl.dot;
+      let tex = tk ? this.texTex[tk.tex] : this.gl.dot;
       const scale = ps.scaling === 2 ? 1 : Math.hypot(M[0], M[4]);
       const sheet = ps.sheet;
       for (const q of e.parts) {
@@ -782,14 +792,31 @@ void main(){
         if (ps.col) { const c2 = mmgrad(ps.col, lt, q.r[5], lt); col = col.map((v, k) => v * c2[k]); }
         for (let k = 0; k < 4; k++) col[k] *= mi.tint[k];
         if (col[3] <= 0.002 || size <= 0) continue;
-        const a = q.rot * Math.PI / 180, ca = Math.cos(a) * size, sa = Math.sin(a) * size;
-        let u0 = 0, v0 = 0, u1 = 1, v1 = 1;
-        if (sheet && (sheet.x > 1 || sheet.y > 1)) {
+        let u0 = 0, v0 = 0, u1 = 1, v1 = 1, ax = 1, ay = 1, px = 0.5, py = 0.5, trim = null;
+        if (sheet && sheet.spr && sheet.spr.length) {
+          // Sprites 模式：依生命週期換精靈圖；四邊形依精靈圖的長寬比（對角線＝粒子大小，依實際畫面對照推算）
+          const n = sheet.spr.length;
+          const f0 = sheet.start ? mm(sheet.start, 0, q.r[6]) : 0;
+          const f = Math.max(0, Math.min(n - 1, Math.floor(f0 + mm(sheet.frame, (lt * (sheet.cycles || 1)) % 1, q.r[6]) * n)));
+          const si = sheet.spr[f], S = this.sprites[si];
+          if (S && this.spriteTex[si]) {
+            tex = this.spriteTex[si];
+            const m = Math.hypot(S.w, S.h) || 1; ax = S.w / m; ay = S.h / m; px = S.px; py = S.py; trim = S.trim || null;
+          }
+        }
+        // Unity 的粒子旋轉正值為順時針；精靈圖以樞紐點為中心
+        const a = -q.rot * Math.PI / 180, ca = Math.cos(a), sa = Math.sin(a);
+        const W2 = size * 2 * ax, H2 = size * 2 * ay;
+        let x0 = -px * W2, x1 = (1 - px) * W2, y0 = -py * H2, y1 = (1 - py) * H2;
+        if (trim) { x0 += trim[0] * W2; x1 = x0 + trim[2] * W2; y0 += trim[1] * H2; y1 = y0 + trim[3] * H2; }
+        const P = (x, y) => [p[0] + ca * x - sa * y, p[1] + sa * x + ca * y];
+        if (sheet && !sheet.spr && (sheet.x > 1 || sheet.y > 1)) {
           const nf = sheet.x * sheet.y, f = Math.min(nf - 1, Math.floor(mm(sheet.frame, (lt * (sheet.cycles || 1)) % 1, q.r[6]) * nf));
           const fx = f % sheet.x, fy = Math.floor(f / sheet.x);
           u0 = fx / sheet.x; u1 = (fx + 1) / sheet.x; v0 = fy / sheet.y; v1 = (fy + 1) / sheet.y;
         }
-        const verts = [p[0] - ca + sa, p[1] - sa - ca, u0, v1, p[0] + ca + sa, p[1] + sa - ca, u1, v1, p[0] + ca - sa, p[1] + sa + ca, u1, v0, p[0] - ca - sa, p[1] - sa + ca, u0, v0];
+        const c00 = P(x0, y0), c10 = P(x1, y0), c11 = P(x1, y1), c01 = P(x0, y1);
+        const verts = [c00[0], c00[1], u0, v1, c10[0], c10[1], u1, v1, c11[0], c11[1], u1, v0, c01[0], c01[1], u0, v0];
         this.gl.draw(verts, [0, 1, 2, 0, 2, 3], { tex, blend: mi.blend, color: col });
       }
     }
