@@ -120,9 +120,9 @@ body.ja #side button { font-size: 16px; line-height: 22px; }
 .flt .reset { left: 30px; }
 .flt .apply { left: 372px; }
 .flt .count { position: absolute; right: 25px; bottom: 10px; width: 300px; height: 76px; display: flex; align-items: center; justify-content: flex-end; font-size: 20px; }
-/* 載入漫畫（卷軸 900×640、漫畫 720×520） */
+/* 載入漫畫（卷軸 900×640；漫畫以原圖尺寸置中，圖有 720×520／720×390／680×430／640×370 幾種） */
 .comic .scroll { position: absolute; left: 118px; top: 0; width: 900px; height: 640px; }
-.comic img { position: absolute; left: 208px; top: 60px; width: 720px; height: 520px; }
+.comic img { position: absolute; left: 568px; top: 320px; transform: translate(-50%, -50%); width: auto; height: auto; max-width: none; }
 /* 序章 */
 .prologue .shade { background: #000; }
 .prologue canvas { position: absolute; left: 0; top: 0; width: 1136px; height: 640px; }
