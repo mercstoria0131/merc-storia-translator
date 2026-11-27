@@ -81,8 +81,9 @@ button { font: inherit; padding: 0; border: 0; background: none; cursor: pointer
 /* 右上選單 UI：72 寬，距右上 10px */
 #menu { position: absolute; right: 10px; top: 10px; width: 72px; height: 400px; pointer-events: none; }
 #menu button { pointer-events: auto; position: absolute; left: 50%; background-size: 100% 100%; }
-.mbtn { top: 0; width: 72px; height: 72px; margin-left: -36px; background-image: url(../assets/ui/btn-storymenu_open.png); }
-#menu.open .mbtn { background-image: url(../assets/ui/btn-storymenu_close.png); }
+/* 收合時是「⋮」（btn-storymenu_close），展開時是「≡」（btn-storymenu_open），與原版相同 */
+.mbtn { top: 0; width: 72px; height: 72px; margin-left: -36px; background-image: url(../assets/ui/btn-storymenu_close.png); }
+#menu.open .mbtn { background-image: url(../assets/ui/btn-storymenu_open.png); }
 .sbtn { width: 66px; height: 60px; margin-left: -33px; opacity: 0; transform: translateY(-20px); transition: opacity .2s, transform .2s; visibility: hidden; }
 #menu.open .sbtn { opacity: 1; transform: none; visibility: visible; }
 #btnSkip { top: 85px; background-image: url(../assets/ui/btn-storymenu_skip.png); }
@@ -191,3 +192,5 @@ img.ctex { position: absolute; pointer-events: none; }
   background: rgba(40,30,24,.88); color: #fff; font-size: 20px; line-height: 1.55; white-space: pre-line; z-index: 50; pointer-events: none;
   opacity: 0; transition: opacity .4s; }
 #tlnotice.on { opacity: 1; }
+/* 點擊水波紋：蓋在所有介面之上，不攔截點擊 */
+canvas.ripple { position: absolute; left: 0; top: 0; width: 1136px; height: 640px; pointer-events: none; z-index: 60; }

@@ -436,8 +436,8 @@
         it = { cv, p: new MercSS.SSPlayer(cv) };
         ssList.set(k, it);
       }
-      // 原版依特效的深度決定前後：z > 0 在背景與角色之間，其餘在角色前面；同一層依劇本的順序，粒子特效疊在最上面
-      const layer = (info.z || 0) > 0 ? $("#fxback") : $("#fxfront");
+      // 原版依特效的深度決定前後：z ≥ 0 在背景與角色之間，z < 0 在角色前面；同一層依劇本的順序，粒子特效疊在最上面
+      const layer = (info.z || 0) >= 0 ? $("#fxback") : $("#fxfront");
       layer.insertBefore(it.cv, layer.querySelector(".rawfx"));
       if (!toEnd && info.wait) ssWait = true;
       const tr = (D.ss_tr || {})[info.name] || {};
@@ -1016,6 +1016,29 @@
     }
     next();
   });
+  // 點擊畫面時的水波紋（與原版相同的動畫，以點擊位置為中心，蓋在所有介面之上）；素材沒有產生時不顯示
+  let rippleOk = false;
+  if (window.MercSS) MercSS.load("response", ssBase("response")).then(() => { rippleOk = true; }, () => {});
+  const ripples = [];
+  stage.addEventListener("pointerdown", (e) => {
+    if (!rippleOk || (e.pointerType === "mouse" && e.button !== 0)) return;
+    const r = stage.getBoundingClientRect();
+    const x = (e.clientX - r.left) / r.width * 1136, y = (e.clientY - r.top) / r.height * 640;
+    while (ripples.length >= 6) { const old = ripples.shift(); old.p.stop(); old.cv.remove(); }
+    const cv = document.createElement("canvas");
+    cv.width = 1136; cv.height = 640; cv.className = "ripple";
+    stage.appendChild(cv);
+    const it = { cv, p: new MercSS.SSPlayer(cv) };
+    ripples.push(it);
+    it.p.play({ name: "response", anim: "anime_1", pos: [(x - 568) / 2, (320 - y) / 2], sc: [0.3, 0.3], n: 1, delay: 0 },
+              { base: ssBase("response"), tr: {}, lang, on: {} });
+    setTimeout(() => {
+      const i = ripples.indexOf(it);
+      if (i >= 0) ripples.splice(i, 1);
+      it.p.stop(); cv.remove();
+    }, 700);
+  }, true);
+
   $("#tlskip").addEventListener("click", (e) => { e.stopPropagation(); tlAskSkip(); });
   holdRepeat($("#btnNext"), next, fastNext);
   holdRepeat($("#btnBack"), back, back);

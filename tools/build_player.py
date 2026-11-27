@@ -470,6 +470,10 @@ class Builder:
     def build(self, story_ids, chapters, workers=4, catalog_all=None):
         """story_ids: 要匯出的故事；chapters: GameData.chapter_list() 的結果（提供標題與上下話）。"""
         self.install_frontend()
+        try:
+            self.asset_ss("response")   # 點擊畫面時的水波紋
+        except Exception as e:          # 找不到素材時播放器不顯示水波紋，不影響故事
+            self.log("  ! 點擊水波紋匯出失敗：%s" % e)
         gl = load_glossary()
         names = {t["src"]: t["tgt"] for t in gl.get("terms", []) if t.get("tgt")}
         meta = {}

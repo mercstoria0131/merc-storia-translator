@@ -68,6 +68,13 @@ def supported(name, anim=None):
 SPECIAL = {
     "prologue": ("Assets/ExternalResources/SpriteStudio/Misc/prologue/DataAnimation/da_base.asset",
                  "da_base", "dc_prologue"),
+    # 點擊畫面時的水波紋（動畫 anime_1）；這些資源每個檔案各自一個 bundle，第 5 項列出要一起載入的其他資源
+    "response": ("Assets/EmbeddedResources/SpriteStudio/Common/response/DataAnimation/da_response.asset",
+                 "da_response", "dc_response", "_embedded",
+                 ["Assets/EmbeddedResources/SpriteStudio/Common/response/" + k for k in (
+                     "DataCellMap/dc_response.asset", "Texture/response_512.png", "PrefabAnimation/response.prefab")] +
+                 ["Assets/EmbeddedResources/SpriteStudio/Common/response/Material/ma_response_512_%s_%s.mat" % (a, b)
+                  for a in "MT" for b in ("INITIATOR", "MIX", "ADD", "SUB", "MUL", "MUL_NA", "SCR", "EXC", "INV", "MASK")]),
 }
 # 角色的感情圖示：BundleAssets/UI/Emotion1、Emotion2 的 SpriteStudio 動畫
 # 劇本的感情 → (動畫名稱, 資料夾, CellMap, 圖示位置的偏移（y 向上）)
@@ -103,10 +110,12 @@ class Effect:
         prefab = prefab or folder
         sp = SPECIAL.get(folder) or (_key(folder, "da"), "da_" + folder, "dc_" + folder)
         key, da_name, dc_name = sp[:3]
-        path = gd.bundle_path(sp[3] if len(sp) > 3 else "SpriteStudio", key)
+        cat = sp[3] if len(sp) > 3 else "SpriteStudio"
+        path = gd.bundle_path(cat, key)
         if not path:
             raise KeyError(name)
-        env = UnityPy.load(path)
+        extra = [gd.bundle_path(cat, k) for k in (sp[4] if len(sp) > 4 else [])]
+        env = UnityPy.load(path, *sorted({p for p in extra if p and p != path}))
         self.da = self.dc = None
         objs = {}
         for o in env.objects:
@@ -256,7 +265,7 @@ class Effect:
         tracks = self._tracks(da, a)
         sp = [p["StatusParts"] for p in a["TableParts"]]
         base = self.part_base.get(id(da), 0)
-        world, opac = {}, {}
+        world = {}
         for i, part in enumerate(parts):
             tr = tracks[i]
             pos = self.at(tr["Position"], f, {"x": 0.0, "y": 0.0})
@@ -271,8 +280,9 @@ class Effect:
             pid = part["IDParent"]
             m = (local if m0 is None else _mul(m0, local)) if pid < 0 else _mul(world[pid], local)
             world[i] = m
-            op = self.at(tr["RateOpacity"], f, 1.0) * (op0 if pid < 0 else opac[pid])
-            opac[i] = op
+            # 不透明度只用零件自己的值，不乘上父零件的（與原版畫面相同）；
+            # 外層巢狀動畫零件的不透明度（op0）仍然套用到整段巢狀動畫
+            op = self.at(tr["RateOpacity"], f, 1.0) * op0
             feat = part["Feature"]
             if sp[i] & SP_UNUSED or st & ST_HIDE:
                 continue

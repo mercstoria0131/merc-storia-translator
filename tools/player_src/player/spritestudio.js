@@ -193,6 +193,30 @@
       this.tmp = document.createElement("canvas"); this.tmp.width = W; this.tmp.height = H;
       this.tctx = this.tmp.getContext("2d");
       this.cur = null; this.raf = 0; this.token = 0;
+      // 加算零件另外畫在緊接在後面的畫布，以 plus-lighter 直接加到底下的背景與角色上（同原版的加算材質）；
+      // 畫在同一張透明畫布再一般合成的話，等於半透明覆蓋，背景會被壓暗、光暈變灰
+      this.acv = null; this.actx = null;
+    }
+    addLayer() {
+      if (!this.acv) {
+        const a = this.acv = document.createElement("canvas");
+        a.width = W; a.height = H; this.actx = a.getContext("2d");
+      }
+      ADD_PLAYERS.add(this);
+      this.syncAdd();
+      return this.actx;
+    }
+    // 加算畫布跟著本體：同樣的位置、樣式與顯示狀態，本體移走就一起移走
+    syncAdd() {
+      const a = this.acv, cv = this.cv;
+      if (!a) return;
+      if (!cv.isConnected) { if (a.isConnected) a.remove(); ADD_PLAYERS.delete(this); return; }
+      if (a.previousSibling !== cv) cv.after(a);
+      if (a.className !== cv.className) a.className = cv.className;
+      if (this.acss !== cv.style.cssText) {      // 瀏覽器會改寫 cssText 的格式，所以記住本體的值來比較
+        this.acss = cv.style.cssText;
+        a.style.cssText = this.acss; a.style.mixBlendMode = "plus-lighter";
+      }
     }
     // info：{name, anim, pos, sc, n（播放次數，0＝無限）, delay, fp, fr}；opts：{base, tr, lang, playerName, toEnd, on}
     // opts.on：動畫指令（UserData）的回呼 {se(名稱), enableTap(), touch(區域或 null)}
@@ -347,7 +371,9 @@
       const c = this.cur;
       this.token++; cancelAnimationFrame(this.raf); this.raf = 0; this.cur = null;
       this.ctx.setTransform(1, 0, 0, 1, 0, 0); this.ctx.clearRect(0, 0, W, H);
+      if (this.actx) { this.actx.setTransform(1, 0, 0, 1, 0, 0); this.actx.clearRect(0, 0, W, H); }
       this.cv.classList.remove("on");
+      this.syncAdd();
       if (c && c.touch && c.on.touch) c.on.touch(null);
     }
     draw(fi) {
@@ -380,10 +406,14 @@
         } else if (e[11]) drawWarped(x, src, sr, [-p[0], -p[1], r[2], r[3]], e[11]);
         else x.drawImage(src, sr[0], sr[1], sr[2], sr[3], -p[0], -p[1], r[2], r[3]);
       };
-      const blendOf = (e) => (e[9] === 1 ? "lighter" : "source-over");
+      const isAdd = (e) => e[9] === 1;
+      const blendOf = (e) => (isAdd(e) ? "lighter" : "source-over");
       g.setTransform(1, 0, 0, 1, 0, 0); g.globalAlpha = 1; g.globalCompositeOperation = "source-over"; g.clearRect(0, 0, W, H);
+      const ag = fr.some(isAdd) || this.acv ? this.addLayer() : null;
+      if (ag) { ag.setTransform(1, 0, 0, 1, 0, 0); ag.globalAlpha = 1; ag.globalCompositeOperation = "source-over"; ag.clearRect(0, 0, W, H); }
       const masks = fr.filter((e) => d.parts[e[0]].mask);
       for (const e of fr) {
+        const g = isAdd(e) ? ag : this.ctx;
         if (d.parts[e[0]].mask) continue;
         if (masks.length && !a.thruSet.has(e[0])) {
           const t = this.tctx;
@@ -397,9 +427,15 @@
           g.globalAlpha = e[8]; g.globalCompositeOperation = blendOf(e); setT(g, e); drawCell(g, e);
         }
       }
-      g.setTransform(1, 0, 0, 1, 0, 0); g.globalAlpha = 1; g.globalCompositeOperation = "source-over";
+      for (const x of ag ? [g, ag] : [g]) { x.setTransform(1, 0, 0, 1, 0, 0); x.globalAlpha = 1; x.globalCompositeOperation = "source-over"; }
     }
   }
+
+  // 播放器會移動、移除特效畫布或改它的 class；有加算畫布的就跟著同步
+  const ADD_PLAYERS = new Set();
+  new MutationObserver(() => {
+    for (const p of ADD_PLAYERS) if (p.acv) p.syncAdd();
+  }).observe(document.documentElement, { subtree: true, childList: true, attributes: true, attributeFilter: ["class", "style"] });
 
   window.MercSS = { load, SSPlayer };
 })();
