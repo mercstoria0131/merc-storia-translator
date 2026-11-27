@@ -19,9 +19,12 @@ button { font: inherit; padding: 0; border: 0; background: none; cursor: pointer
 
 #chars { position: absolute; inset: 0; }
 .slot { position: absolute; left: 0; top: 0; width: 0; height: 0; }
-.actress { position: absolute; transition: filter .25s, opacity .3s, transform .45s; }
+.actress { position: absolute; transition: opacity .3s, transform .45s; }
 .actress .body, .actress .face { position: absolute; background-repeat: no-repeat; background-size: 1024px 1024px; }
-.actress.off { filter: brightness(.5); }
+.actress .body, .actress .face { transition: filter .25s; }
+.actress.off .body, .actress.off .face { filter: brightness(.5); }
+.actress canvas.emofx { position: absolute; width: 1136px; height: 640px; pointer-events: none; display: none; }
+.actress canvas.emofx.on { display: block; }
 .actress.hop { animation: hop .36s ease-out; }
 @keyframes hop { 0%,100% { margin-top: 0; } 40% { margin-top: -18px; } }
 .actress .emo { position: absolute; font-size: 42px; line-height: 1; animation: emo 1.2s ease-out forwards; text-shadow: 0 0 4px #fff; }
@@ -157,8 +160,11 @@ button { font: inherit; padding: 0; border: 0; background: none; cursor: pointer
 #tl { position: absolute; left: 0; top: 0; width: 1136px; height: 640px; display: none; pointer-events: none; }
 #tl.on { display: block; }
 /* SpriteStudio 特效（player/spritestudio.js） */
-#ssfx { position: absolute; left: 0; top: 0; width: 1136px; height: 640px; display: none; pointer-events: none; }
-#ssfx.on { display: block; }
+/* 特效圖層：fxback 在背景與角色之間（深度 z > 0），fxfront 在角色前面；每個 SpriteStudio 特效一張畫布，粒子特效疊在上面 */
+.fxlayer { position: absolute; inset: 0; pointer-events: none; }
+canvas.ssfx { position: absolute; left: 0; top: 0; width: 1136px; height: 640px; display: none; pointer-events: none; }
+canvas.ssfx.on { display: block; }
+img.ctex { position: absolute; pointer-events: none; }
 .rawfx { position: absolute; left: 0; top: 0; width: 1136px; height: 640px; pointer-events: none; transform-origin: center center; }
 /* 文字動畫：收起訊息框，白字置中，逐行／逐字淡入 */
 #tatext { position: absolute; inset: 0; display: none; flex-direction: column; align-items: center; justify-content: center; text-align: center; pointer-events: none;

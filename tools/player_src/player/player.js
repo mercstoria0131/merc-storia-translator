@@ -113,6 +113,7 @@
       for (const t of s.tl || []) if (window.MercTimeline) MercTimeline.preload(t.name, tlBase(t.name));
       for (const t of s.ss || []) if (window.MercSS) MercSS.load(t.name, ssBase(t.name)).catch(() => {});
       for (const t of s.raw || []) if (window.MercTimeline) MercTimeline.preload(t.name, rawBase(t.name));
+      for (const t of s.ct || []) { const im = new Image(); im.src = "assets/ct/" + encodeURIComponent(t.name) + ".png"; }
     }
   }
   function loadImg(u) { if (!imgCache[u]) { const im = new Image(); im.src = u; imgCache[u] = im; } return imgCache[u]; }
@@ -127,7 +128,7 @@
     const from = el.volume, t0 = performance.now(), ms = Math.max(1, sec * 1000);
     (function step(now) {
       const p = Math.min(1, (now - t0) / ms);
-      el.volume = from + (to - from) * p;
+      el.volume = Math.max(0, Math.min(1, from + (to - from) * p));
       if (p < 1) requestAnimationFrame(step); else if (then) then();
     })(t0);
   }
@@ -325,11 +326,13 @@
       const S = slots[name];
       const c = s.ch[name];
       if (!c) {
+        stopEmotion(S);
         if (S.node) { const n = S.node; S.node = null; S.cur = null; n.style.opacity = "0"; setTimeout(() => n.remove(), 300); }
         continue;
       }
       let node = S.node;
       if (!node || !S.cur || S.cur.tex !== c.tex || S.cur.type !== c.type || S.cur.ftex !== c.ftex) {
+        stopEmotion(S);
         if (node) node.remove();
         node = makeActress(c);
         S.el.appendChild(node); S.node = node;
@@ -344,7 +347,8 @@
       } else placeActress(name, node, c);
       setFace(node, c);
       node.classList.toggle("off", !c.on);
-      if (animate && c.emo && c.emo !== "None" && (!S.cur || S.cur.emo !== c.emo)) showEmotion(node, c);
+      if (S.emo && (!c.emo || c.emo === "None" || (S.cur && S.cur.emo !== c.emo))) stopEmotion(S);
+      if (animate && c.emo && c.emo !== "None" && (!S.cur || S.cur.emo !== c.emo)) showEmotion(S, node, c);
       if (animate && c.ap === "Out") { node.style.opacity = "0"; }
       else if (animate && c.ap === "RightOut") { node.style.marginLeft = "720px"; node.style.opacity = "0"; }
       else if (animate && c.ap === "LeftOut") { node.style.marginLeft = "-720px"; node.style.opacity = "0"; }
@@ -352,7 +356,29 @@
     }
   }
 
-  function showEmotion(node, c) {
+  // 感情圖示：原版的 SpriteStudio 動畫（BundleAssets/UI/Emotion1、2），位置見 build_player.py；
+  // 汗1／怒／喜／眠／ぐるぐる 循環到換感情，其他播一次就隱藏；立繪同時跳一下
+  function stopEmotion(S) {
+    if (!S.emo) return;
+    const e = S.emo; S.emo = null;
+    clearTimeout(e.timer); e.p.stop(); e.cv.remove();
+  }
+  function showEmotion(S, node, c) {
+    if (window.MercSS && c.en && c.ep) {
+      stopEmotion(S);
+      const cv = document.createElement("canvas");
+      cv.width = 1136; cv.height = 640; cv.className = "emofx";
+      cv.style.left = (c.ep[0] - 568) + "px"; cv.style.top = (c.ep[1] - 320) + "px";
+      node.appendChild(cv);
+      const p = new MercSS.SSPlayer(cv), e = { cv, p, timer: 0 };
+      S.emo = e;
+      p.play({ name: c.en, anim: c.ea, pos: [0, 0], sc: [0.5, 0.5], n: c.el ? 0 : 1, delay: 0 }, { base: ssBase(c.en), tr: {}, lang, on: {} }).then(() => {
+        if (S.emo !== e || c.el) return;
+        e.timer = setTimeout(() => { if (S.emo === e) stopEmotion(S); }, p.remaining() + 50);
+      });
+      node.classList.remove("hop"); void node.offsetWidth; node.classList.add("hop");
+      return;
+    }
     const L = layoutOf(c);
     const e = document.createElement("div");
     e.className = "emo";
@@ -382,31 +408,49 @@
 
   // ------------------------------------------------------------------ SpriteStudio 特效（player/spritestudio.js）
   // 畫成圖片的台詞：中文模式改畫譯文；顯示的台詞也記到對話紀錄
-  const ssp = window.MercSS ? new MercSS.SSPlayer($("#ssfx")) : null;
+  // 同一場景可以同時有好幾個特效（例如霧＋受擊）：每個 spriteStudioName 一個播放器與一張畫布
+  const ssList = new Map();    // 名稱 → {cv, p}
+  const ssPlayers = () => [...ssList.values()].map((it) => it.p);
   const healp = window.MercSS ? new MercSS.SSPlayer($("#healfx")) : null;   // 畫面效果 Heal（癒術）
   // ssWait：waitTarget 場景的特效送出 enable_tap_for_story 之前，點畫面不會進到下一個場景
   let ssWait = false;
   const ssOn = {
     se: (name) => playSe({ name, type: "Play", n: 1, iv: 0, delay: 0, fi: 0, fo: 0 }),
     enableTap: () => { if (!ssWait) return; ssWait = false; if (autoLv && !typing && !busy) scheduleAuto(0); },
-    touch: (t) => $("#stage").classList.toggle("sstouch", !!t),
+    touch: (t) => $("#stage").classList.toggle("sstouch", !!t || ssPlayers().some((p) => p.waitingTouch())),
   };
+  function stopSS() {
+    for (const it of ssList.values()) { it.p.stop(); it.cv.remove(); }
+    ssList.clear();
+  }
   function setSS(s, toEnd) {
-    if (!ssp) return;
-    const info = s.ss && s.ss[0];
-    if (!info) { ssp.stop(); return; }
-    if (!toEnd && info.wait) ssWait = true;
-    // 原版依特效的深度決定前後：z > 0 在背景與角色之間，其餘在角色前面
-    const cv = $("#ssfx");
-    if ((info.z || 0) > 0) $("#chars").before(cv); else $("#weather").after(cv);
-    const tr = (D.ss_tr || {})[info.name] || {};
-    ssp.play(info, { base: ssBase(info.name), tr, lang, playerName: playerName(), toEnd, on: ssOn }).then((texts) => {
-      if (toEnd) return;
-      for (const t of texts) {
-        const show = lang === "ja" || !t.zh ? t.ja : t.zh;
-        logItems.push({ n: "", t: show.replace(/<name>/g, playerName()), j: lang !== "ja" && t.zh ? t.ja : "" });
+    if (!window.MercSS) return;
+    const want = new Map((s && s.ss ? s.ss : []).map((info) => [info.k || info.name, info]));
+    // 這個場景沒有的特效就停掉（原版每個場景重新指定要顯示的特效）
+    for (const [k, it] of ssList) if (!want.has(k)) { it.p.stop(); it.cv.remove(); ssList.delete(k); }
+    for (const [k, info] of want) {
+      let it = ssList.get(k);
+      if (!it) {
+        const cv = document.createElement("canvas");
+        cv.width = 1136; cv.height = 640; cv.className = "ssfx";
+        it = { cv, p: new MercSS.SSPlayer(cv) };
+        ssList.set(k, it);
       }
-    });
+      // 原版依特效的深度決定前後：z > 0 在背景與角色之間，其餘在角色前面；同一層依劇本的順序，粒子特效疊在最上面
+      const layer = (info.z || 0) > 0 ? $("#fxback") : $("#fxfront");
+      layer.insertBefore(it.cv, layer.querySelector(".rawfx"));
+      if (!toEnd && info.wait) ssWait = true;
+      const tr = (D.ss_tr || {})[info.name] || {};
+      // 只有 waitTarget 指定的特效能解除等待（其他特效播完不算）
+      const on = info.wait ? ssOn : Object.assign({}, ssOn, { enableTap() {} });
+      it.p.play(info, { base: ssBase(info.name), tr, lang, playerName: playerName(), toEnd, on }).then((texts) => {
+        if (toEnd) return;
+        for (const t of texts) {
+          const show = lang === "ja" || !t.zh ? t.ja : t.zh;
+          logItems.push({ n: "", t: show.replace(/<name>/g, playerName()), j: lang !== "ja" && t.zh ? t.ja : "" });
+        }
+      });
+    }
   }
 
   // ------------------------------------------------------------------ RawPrefab 粒子特效（以 player/timeline.js 播放）
@@ -431,14 +475,34 @@
         const me = it;
         MercTimeline.create({ name, base: rawBase(name), canvas: cv, tr: {}, lang, playerName: playerName(),
                               hooks: { text() {}, bgm() {}, se() {}, wait() {} } })
-          .then((tl) => { if (me.dead) { tl.stop(); return; } me.tl = tl; tl.play(); })
+          .then((tl) => { if (me.dead) { tl.stop(); return; } me.tl = tl; cv.tl = tl; tl.play(); })
           .catch((e) => console.warn("粒子特效載入失敗：", name, e));
       }
       const sc = r.sc || [1, 1], pos = r.pos || [0, 0];
       it.cv.style.transform = "translate(" + pos[0] * 2 + "px," + -pos[1] * 2 + "px) scale(" + sc[0] + "," + sc[1] + ")";
-      // 角色前面的粒子再疊在 SpriteStudio 特效（例如整張插畫）之上
-      const ss = $("#ssfx"), front = ss.compareDocumentPosition($("#weather")) & Node.DOCUMENT_POSITION_PRECEDING;
-      if ((r.z || 0) > 0) $("#chars").before(it.cv); else (front ? ss : $("#weather")).after(it.cv);
+      // 粒子特效疊在同一層的 SpriteStudio 特效（例如整張插畫）之上
+      const layer = (r.z || 0) > 0 ? $("#fxback") : $("#fxfront");
+      if (it.cv.parentNode !== layer) layer.appendChild(it.cv);
+    }
+  }
+
+  // ------------------------------------------------------------------ CommonTexture（插入的圖片）
+  // 位置是圖片中心、大小是顯示的寬高（單位＝舞台 2 px，y 向上）；深度 z > 0 在角色後面
+  const ctBase = (n) => "assets/ct/" + encodeURIComponent(n) + ".png";
+  let curCT = "";
+  function setCT(s) {
+    const list = (s && s.ct) || [];
+    const key = JSON.stringify(list);
+    if (key === curCT) return;
+    curCT = key;
+    document.querySelectorAll("img.ctex").forEach((e) => e.remove());
+    for (const c of list) {
+      const im = document.createElement("img");
+      im.className = "ctex"; im.alt = ""; im.src = ctBase(c.name);
+      const w = c.sc[0] * 2, h = c.sc[1] * 2;
+      Object.assign(im.style, { left: (568 + c.pos[0] * 2 - w / 2) + "px", top: (320 - c.pos[1] * 2 - h / 2) + "px", width: w + "px", height: h + "px" });
+      const layer = (c.z || 0) > 0 ? $("#fxback") : $("#fxfront");
+      layer.insertBefore(im, layer.firstChild);
     }
   }
 
@@ -765,9 +829,10 @@
     renderChars(s, animate);
     setWeather(s.fxa);   // 由 SpriteStudio 播放器重現的特效已在匯出時從 fxa 去掉，其餘用 CSS 近似
     setRaw(s);
+    setCT(s);
     // Still／FadeStill：一張靜止的畫面，右側的 MENU 等按鈕收起來
     $("#ui").classList.toggle("still", s.fx === "Still" || s.fx === "FadeStill");
-    if (laterSS) { if (ssp) ssp.stop(); }
+    if (laterSS) stopSS();
     else setSS(s, !animate);         // 往回翻頁：直接顯示動畫最後一格
   }
 
@@ -889,7 +954,7 @@
     if (!autoLv) return;
     const w = AUTO_WAIT[autoLv];
     // 特效動畫（例如文字逐行出現）播完才計時
-    autoTimer = setTimeout(() => { if (autoLv && !typing && !busy && !ssWait) go(idx + 1); }, w[0] + n * w[1] + (ssp ? ssp.remaining() : 0));
+    autoTimer = setTimeout(() => { if (autoLv && !typing && !busy && !ssWait) go(idx + 1); }, w[0] + n * w[1] + Math.max(0, ...ssPlayers().map((p) => p.remaining())));
   }
   function setAuto(lv) {
     autoLv = lv;
@@ -908,6 +973,8 @@
   function finishStory() {
     hideTextAnim(); clearTimeout(autoSkipTimer); autoSkipAt = -1;
     setRaw(null);
+    setCT(null);
+    stopSS();
     if (curTL) { const t = curTL; curTL = null; curTLInfo = null; tlPlaying = false; $("#tlskip").classList.remove("on"); t.stop(); $("#ui").classList.remove("tl"); $("#tltext").classList.remove("on"); }
     setAuto(0);
     stopAllSe();
@@ -941,9 +1008,10 @@
     if ($("#ui").classList.contains("hidden")) { $("#ui").classList.remove("hidden"); return; }
     if ($("#menu").classList.contains("open")) { $("#menu").classList.remove("open"); return; }
     // 特效等待點擊（例如點戒指）：點中指定區域才讓動畫往下播
-    if (ssp && ssp.waitingTouch() && started && !busy) {
+    const tp = ssPlayers().find((p) => p.waitingTouch());
+    if (tp && started && !busy) {
       const r = stage.getBoundingClientRect();
-      ssp.tap((e.clientX - r.left) / r.width * 1136, (e.clientY - r.top) / r.height * 640);
+      tp.tap((e.clientX - r.left) / r.width * 1136, (e.clientY - r.top) / r.height * 640);
       return;
     }
     next();
@@ -960,7 +1028,7 @@
     lang = lang === "zh" ? "both" : lang === "both" ? "ja" : "zh";
     store.set("lang", lang); updateLangBtn();
     if (idx >= 0) { const s = D.scenes[idx]; if (s.ta && $("#tatext").classList.contains("on")) showTextAnim(s, true); else showText(s); }
-    if (ssp && ssp.cur) ssp.setText(ssp.cur.tr, lang, playerName());
+    for (const p of ssPlayers()) if (p.cur) p.setText(p.cur.tr, lang, playerName());
   });
   $("#log .close").addEventListener("click", () => $("#log").classList.remove("on"));
   addEventListener("keydown", (e) => {

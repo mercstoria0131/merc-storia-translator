@@ -1,8 +1,11 @@
 /* SpriteStudio 特效播放（資料由 tools/spritestudio.py 匯出：assets/ss/<名稱>/ss.js＋tex0.png…）
  * 每一格是已經算好世界矩陣的繪製清單 [零件, cell, a, b, c, d, e, f, 不透明度, (混色), (零件顏色)]（y 向上），
- * 混色 1＝加算；零件顏色 [運算, r, g, b, 比例]（運算 0＝混合、1＝加算、2＝減算、3＝乘算）。
+ * 混色 1＝加算；零件顏色 [運算, r, g, b, 比例]（運算 0＝混合、1＝加算、2＝減算、3＝乘算）；
+ * 頂點變形 [左上 x, y, 右上 x, y, 右下 x, y, 左下 x, y]（y 向上的位移），以中心為共同頂點拆成四個三角形繪製；
+ * 貼圖縮放 [x, y]：貼圖座標放大，cell 的圖在零件裡重複排列（例如壁畫上的細紋）。
  * 遮罩零件範圍內的「受遮罩影響」零件不顯示（文字由左到右出現）。
- * 畫成圖片的日文台詞（cell.txt）在中文模式下改用 Canvas 畫譯文，位置與每一行的寬度對齊原圖，讓遮罩的時機不變。 */
+ * 畫成圖片的日文台詞（cell.txt）在中文模式下改用 Canvas 畫譯文，位置與每一行的寬度對齊原圖，讓遮罩的時機不變。
+ * 直書的字：每個字當成一行（lines 給每個字的範圍）。 */
 (function () {
   "use strict";
   const W = 1136, H = 640;
@@ -69,7 +72,11 @@
       if (t.rot === 270) { x.save(); x.translate(tw, 0); x.rotate(Math.PI / 2); x.drawImage(src, 0, 0); x.restore(); }
       else if (rot) { x.save(); x.translate(0, th); x.rotate(-Math.PI / 2); x.drawImage(src, 0, 0); x.restore(); }
       else x.drawImage(src, 0, 0);
-      for (const c of t.clear || boxes.map((b) => [b[0] - 3, b[2] - 3, b[1] + 3, b[3] + 3])) x.clearRect(c[0], c[1], c[2] - c[0], c[3] - c[1]);
+      // fill：用底色蓋掉原本的字（例如對話框裡的字），否則清成透明
+      if (t.fill) x.fillStyle = t.fill;
+      for (const c of t.clear || boxes.map((b) => [b[0] - 3, b[2] - 3, b[1] + 3, b[3] + 3])) {
+        if (t.fill) x.fillRect(c[0], c[1], c[2] - c[0], c[3] - c[1]); else x.clearRect(c[0], c[1], c[2] - c[0], c[3] - c[1]);
+      }
     }
     // 對齊：和最左邊的行同一起點→靠左；和最右邊的行同一終點→靠右；其他置中
     const minL = Math.min(...bx.map((b) => b[0])), maxR = Math.max(...bx.map((b) => b[1]));
@@ -149,6 +156,35 @@
     x.globalAlpha = 1; x.globalCompositeOperation = "destination-in";
     x.drawImage(src, sr[0], sr[1], sr[2], sr[3], 0, 0, sr[2], sr[3]);
     return cv;
+  }
+
+  // 頂點變形的四邊形：每個三角形各自算出貼圖→畫面的仿射變換，裁切成三角形後畫上去
+  // sr＝貼圖範圍、dr＝未變形時的目標範圍（cell 座標，y 向下）、v＝四個角的位移（y 向上）
+  function drawWarped(x, src, sr, dr, v) {
+    const [sx, sy, sw, sh] = sr, [dx, dy, dw, dh] = dr;
+    const P = [[dx + v[0], dy - v[1]], [dx + dw + v[2], dy - v[3]], [dx + dw + v[4], dy + dh - v[5]], [dx + v[6], dy + dh - v[7]]];
+    const T = [[sx, sy], [sx + sw, sy], [sx + sw, sy + sh], [sx, sy + sh]];
+    const PC = [(P[0][0] + P[1][0] + P[2][0] + P[3][0]) / 4, (P[0][1] + P[1][1] + P[2][1] + P[3][1]) / 4];
+    const TC = [sx + sw / 2, sy + sh / 2];
+    for (let i = 0; i < 4; i++) {
+      const p0 = P[i], p1 = P[(i + 1) % 4], t0 = T[i], t1 = T[(i + 1) % 4];
+      const ux = t1[0] - t0[0], uy = t1[1] - t0[1], vx = TC[0] - t0[0], vy = TC[1] - t0[1];
+      const det = ux * vy - vx * uy;
+      if (Math.abs(det) < 1e-9) continue;
+      const qx = p1[0] - p0[0], qy = p1[1] - p0[1], rx = PC[0] - p0[0], ry = PC[1] - p0[1];
+      const a = (qx * vy - rx * uy) / det, c = (rx * ux - qx * vx) / det;
+      const b = (qy * vy - ry * uy) / det, d = (ry * ux - qy * vx) / det;
+      const e = p0[0] - a * t0[0] - c * t0[1], f = p0[1] - b * t0[0] - d * t0[1];
+      // 三角形稍微往外擴一點，避免相鄰三角形之間露出細縫
+      const gx = (p0[0] + p1[0] + PC[0]) / 3, gy = (p0[1] + p1[1] + PC[1]) / 3;
+      const out = (p) => { const ex = p[0] - gx, ey = p[1] - gy, l = Math.hypot(ex, ey) || 1; return [p[0] + ex / l * 0.6, p[1] + ey / l * 0.6]; };
+      const a0 = out(p0), a1 = out(p1), a2 = out(PC);
+      x.save();
+      x.beginPath(); x.moveTo(a0[0], a0[1]); x.lineTo(a1[0], a1[1]); x.lineTo(a2[0], a2[1]); x.closePath(); x.clip();
+      x.transform(a, b, c, d, e, f);
+      x.drawImage(src, sx, sy, sw, sh, sx, sy, sw, sh);
+      x.restore();
+    }
   }
 
   class SSPlayer {
@@ -332,7 +368,17 @@
           if (!tc) { tc = tinted(src, sr, col); c.tint.set(k, tc); }
           src = tc; sr = [0, 0, tc.width, tc.height];
         }
-        x.drawImage(src, sr[0], sr[1], sr[2], sr[3], -p[0], -p[1], r[2], r[3]);
+        if (e[12]) {
+          let pat = c.tint.get("p" + ci);
+          if (!pat) {
+            const cv = document.createElement("canvas"); cv.width = Math.ceil(sr[2]); cv.height = Math.ceil(sr[3]);
+            cv.getContext("2d").drawImage(src, sr[0], sr[1], sr[2], sr[3], 0, 0, sr[2], sr[3]);
+            pat = x.createPattern(cv, "repeat"); c.tint.set("p" + ci, pat);
+          }
+          pat.setTransform(new DOMMatrix().translate(-p[0], -p[1]).scale(1 / e[12][0], 1 / e[12][1]));
+          x.fillStyle = pat; x.fillRect(-p[0], -p[1], r[2], r[3]);
+        } else if (e[11]) drawWarped(x, src, sr, [-p[0], -p[1], r[2], r[3]], e[11]);
+        else x.drawImage(src, sr[0], sr[1], sr[2], sr[3], -p[0], -p[1], r[2], r[3]);
       };
       const blendOf = (e) => (e[9] === 1 ? "lighter" : "source-over");
       g.setTransform(1, 0, 0, 1, 0, 0); g.globalAlpha = 1; g.globalCompositeOperation = "source-over"; g.clearRect(0, 0, W, H);

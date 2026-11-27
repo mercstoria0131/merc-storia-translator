@@ -25,6 +25,8 @@ import UnityPy
 
 FEATURE_NORMAL = (2, 3, 13)
 FEATURE_MASK = (6, 7)
+FEATURE_INSTANCE = 4
+INST_VALID, INST_PINGPONG = 0x40000000, 0x00000001
 ST_HIDE, ST_FLIPX, ST_FLIPY = 0x20000000, 0x10000000, 0x08000000
 SP_UNUSED, SP_NOMASK = 0x10000000, 0x08000000
 MATERIALS_PER_CELLMAP = 20
@@ -54,7 +56,7 @@ def effect_texts():
 
 def supported(name, anim=None):
     """這個特效（的這個動畫）要不要由播放器重現。_anims 列出時，只重現這些動畫（其他動畫沒有字，維持 CSS 近似）。"""
-    t = effect_texts().get(name)
+    t = effect_texts().get(name.partition("@")[0])
     if t is None:
         return False
     only = t.get("_anims")
@@ -67,6 +69,19 @@ SPECIAL = {
     "prologue": ("Assets/ExternalResources/SpriteStudio/Misc/prologue/DataAnimation/da_base.asset",
                  "da_base", "dc_prologue"),
 }
+# 角色的感情圖示：BundleAssets/UI/Emotion1、Emotion2 的 SpriteStudio 動畫
+# 劇本的感情 → (動畫名稱, 資料夾, CellMap, 圖示位置的偏移（y 向上）)
+EMOTIONS = {
+    "哀": ("ai", "Emotion1", "dc_emo", (80, 60)), "汗1": ("ase1", "Emotion1", "dc_emo", (100, 80)),
+    "汗2": ("ase2", "Emotion1", "dc_emo", (60, 0)), "疑問": ("gimon", "Emotion1", "dc_emo", (-80, 70)),
+    "怒": ("ikari", "Emotion1", "dc_emo", (60, 40)), "喜": ("ki", "Emotion1", "dc_emo", (80, 80)),
+    "驚1": ("kyo", "Emotion1", "dc_emo", (60, 60)), "驚2": ("kyo2", "Emotion1", "dc_emo", (80, 80)),
+    "眠": ("zzz", "Emotion1", "dc_emo", (80, 20)), "ぐるぐる": ("guruguru", "Emotion2", "dc_emotion", (-2, -160)),
+    "花": ("hana", "Emotion2", "dc_emotion", (-2, -160)), "ハート": ("hart", "Emotion2", "dc_emotion", (-2, -160)),
+    "うきうき": ("ukiuki", "Emotion2", "dc_emotion", (-2, -160)),
+}
+for _n, _d, _c, _o in EMOTIONS.values():
+    SPECIAL["emotion_" + _n] = ("Assets/BundleAssets/UI/%s/DataAnimation/da_%s.asset" % (_d, _n), "da_" + _n, _c, "BundleAssets")
 
 
 def _key(name, kind):
@@ -74,11 +89,21 @@ def _key(name, kind):
     return "Assets/ExternalResources/SpriteStudio/Effect/%s/%s/%s_%s.asset" % (name, sub, kind, name)
 
 
+def effect_id(folder, prefab=None):
+    """特效的識別名稱：資料夾名稱；用到資料夾裡另一個 prefab（劇本的 spriteStudioName）時是「資料夾@prefab」。"""
+    return folder if not prefab or prefab == folder else "%s@%s" % (folder, prefab)
+
+
 class Effect:
     def __init__(self, gd, name):
         self.name = name
-        key, da_name, dc_name = SPECIAL.get(name) or (_key(name, "da"), "da_" + name, "dc_" + name)
-        path = gd.bundle_path("SpriteStudio", key)
+        # 劇本的 spriteStudioName 指定特效資料夾裡的哪一個 prefab（PrefabAnimation/<名稱>.prefab），
+        # prefab 上的 Root 決定用哪一份 DataAnimation／DataCellMap，以及沒有指定動畫時的初始動畫
+        folder, _, prefab = name.partition("@")
+        prefab = prefab or folder
+        sp = SPECIAL.get(folder) or (_key(folder, "da"), "da_" + folder, "dc_" + folder)
+        key, da_name, dc_name = sp[:3]
+        path = gd.bundle_path(sp[3] if len(sp) > 3 else "SpriteStudio", key)
         if not path:
             raise KeyError(name)
         env = UnityPy.load(path)
@@ -92,10 +117,32 @@ class Effect:
                     self.da = t
                 elif t.get("m_Name") == dc_name:
                     self.dc = t
+                    self.dc_pid = o.path_id
+        self.initial = None
+        for o in env.objects:
+            if o.type.name != "MonoBehaviour":
+                continue
+            t = o.read_typetree()
+            if "DataAnimation" not in t or "TableInformationPlay" not in t or (t.get("InstanceRootParent") or {}).get("m_PathID"):
+                continue
+            go = objs.get(t["m_GameObject"]["m_PathID"])
+            if go is None or go.read_typetree().get("m_Name") != prefab:
+                continue
+            da, dc = objs.get(t["DataAnimation"]["m_PathID"]), objs.get(t["DataCellMap"]["m_PathID"])
+            if da is not None and dc is not None:
+                self.da, self.dc, self.dc_pid = da.read_typetree(), dc.read_typetree(), dc.path_id
+            ip = t.get("TableInformationPlay") or []
+            self.initial = ip[0].get("NameAnimation") if ip else None
+            break
         if self.da is None or self.dc is None:
             raise KeyError(name)
+        if self.initial not in {a["Name"] for a in self.da["TableAnimation"]}:
+            self.initial = self.da["TableAnimation"][0]["Name"] if self.da["TableAnimation"] else None
         self.warn = []
         self.parts = self.da["TableParts"]
+        self.objs = objs
+        self.all_parts = list(self.parts)       # 本體零件＋巢狀動畫的零件（播放器以編號查遮罩設定）
+        self.part_base, self._subs, self._trk, self._cells_used = {}, {}, {}, {}
         self.anims = {a["Name"]: a for a in self.da["TableAnimation"]}
         self.cellmaps = self.dc["TableCellMap"]
         # CellMap → 貼圖（經由材質表）
@@ -127,7 +174,7 @@ class Effect:
             self.cm_offset.append(len(self.cells))
             for c in cm["TableCell"]:
                 self.cells.append({"cm": i, "cell": c, "key": c["Name"] if single else "%s/%s" % (cm["Name"], c["Name"])})
-        self.texts = {k: v for k, v in effect_texts().get(name, {}).items() if not k.startswith("_")}
+        self.texts = {k: v for k, v in effect_texts().get(folder, {}).items() if not k.startswith("_")}
 
     # ------------------------------------------------------------ 屬性
     @staticmethod
@@ -165,70 +212,185 @@ class Effect:
         return [pc.get("Operation", 0), round(r, 3), round(g, 3), round(b, 3), round(a, 3), round(sum(ra) / len(ra), 3)]
 
     def bake(self, anim_name):
-        """逐格繪製清單：[[零件, cell, a, b, c, d, e, f, 不透明度, (混色), (零件顏色)], ...]
-        （依優先度排序；矩陣為 y 向上的世界座標；混色 1＝加算；零件顏色見 _color）。"""
+        """逐格繪製清單：[[零件, cell, a, b, c, d, e, f, 不透明度, (混色), (零件顏色), (頂點變形)], ...]
+        （依優先度排序；矩陣為 y 向上的世界座標；混色 1＝加算；零件顏色見 _color；頂點變形是四個角的位移）。
+        Instance 零件（巢狀動畫）把被引用的動畫依它的播放設定畫在這個零件的位置（零件編號接在本體零件之後）。"""
         a = self.anims[anim_name]
-        tracks = []
-        for p in a["TableParts"]:
-            name = self.parts[len(tracks)]["Name"]
-            tracks.append({k: self.track(p.get(k)) for k in ("Status", "Cell", "Position", "Rotation", "Scaling",
-                                                             "ScalingLocal", "RateOpacity", "Priority", "PartsColor")})
-            for k in ("OffsetPivot", "SizeForce", "PositionAnchor",
-                      "PositionTexture", "RotationTexture", "ScalingTexture", "Instance", "Effect"):
-                if (p.get(k) or {}).get("TableValue"):
-                    self.warn.append("%s／%s：未支援的屬性 %s" % (anim_name, name, k))
-            vc = self.track(p.get("VertexCorrection"))
-            if vc and any(abs(c["x"]) + abs(c["y"]) > 1e-6 for _f, v in vc for c in v["Coordinate"]):
-                self.warn.append("%s／%s：未支援的頂點變形（以未變形繪製）" % (anim_name, name))
-        sp = [p["StatusParts"] for p in a["TableParts"]]
         frames = []
         for f in range(a["CountFrame"]):
-            world, opac, out = {}, {}, []
-            for i, part in enumerate(self.parts):
-                tr = tracks[i]
-                pos = self.at(tr["Position"], f, {"x": 0.0, "y": 0.0})
-                rot = self.at(tr["Rotation"], f, {"z": 0.0})
-                scl = self.at(tr["Scaling"], f, {"x": 1.0, "y": 1.0})
-                st = (self.at(tr["Status"], f) or {}).get("Flags", ST_HIDE)
-                sx = scl["x"] * (-1 if st & ST_FLIPX else 1)
-                sy = scl["y"] * (-1 if st & ST_FLIPY else 1)
-                r = math.radians(rot.get("z", 0.0))
-                cs, sn = math.cos(r), math.sin(r)
-                local = (cs * sx, sn * sx, -sn * sy, cs * sy, pos["x"], pos["y"])
-                pid = part["IDParent"]
-                m = local if pid < 0 else _mul(world[pid], local)
-                world[i] = m
-                op = self.at(tr["RateOpacity"], f, 1.0) * (1.0 if pid < 0 else opac[pid])
-                opac[i] = op
-                feat = part["Feature"]
-                if feat not in FEATURE_NORMAL + FEATURE_MASK or sp[i] & SP_UNUSED or st & ST_HIDE:
-                    continue
-                cell = self.at(tr["Cell"], f)
-                if not cell or cell["IndexCell"] < 0 or cell.get("IndexCellMap", 0) < 0:
-                    continue
-                ci = self.cm_offset[cell.get("IndexCellMap", 0)] + cell["IndexCell"]
-                col = self._color(self.at(tr["PartsColor"], f))
-                o2 = op * (col[5] if col else 1.0)
-                if feat in FEATURE_NORMAL and o2 <= 0:
-                    continue
-                # ScalingLocal：只縮放零件本身，不影響子零件
-                sl = self.at(tr["ScalingLocal"], f)
-                dm = _mul(m, (sl["x"], 0, 0, sl["y"], 0, 0)) if sl and (sl["x"], sl["y"]) != (1.0, 1.0) else m
-                e = [i, ci] + [round(x, 4) for x in dm] + [round(o2, 3)]
-                blend = part.get("OperationBlendTarget", 0)
-                if blend not in (0, -1) or col:
-                    e.append(blend if blend not in (-1,) else 0)
-                if col and not (col[0] == 0 and col[4] <= 0):
-                    e.append(col[:5])
-                prio = self.at(tr["Priority"], f, 0)
-                out.append((prio, i, e))
-            out.sort(key=lambda x: (x[0], x[1]))
-            frames.append([x[2] for x in out])
+            out = []
+            self._frame(self.da, a, f, None, 1.0, 0, out, 0)
+            out.sort(key=lambda x: x[0])
+            frames.append([x[1] for x in out])
         out = {"fps": a["FramePerSecond"], "n": a["CountFrame"], "f": frames}
         ud = self.user_data(anim_name)
         if ud:
             out["ud"] = ud
         return out
+
+    def _tracks(self, da, a):
+        """一段動畫每個零件用到的屬性（快取）。"""
+        key = (id(da), a["Name"])
+        if key in self._trk:
+            return self._trk[key]
+        parts = da["TableParts"]
+        tracks = []
+        for p in a["TableParts"]:
+            name = parts[len(tracks)]["Name"]
+            tracks.append({k: self.track(p.get(k)) for k in ("Status", "Cell", "Position", "Rotation", "Scaling",
+                                                             "ScalingLocal", "RateOpacity", "Priority", "PartsColor",
+                                                             "SizeForce", "ScalingTexture", "Instance")})
+            for k in ("OffsetPivot", "PositionAnchor", "PositionTexture", "RotationTexture", "Effect"):
+                if (p.get(k) or {}).get("TableValue"):
+                    self.warn.append("%s／%s：未支援的屬性 %s" % (a["Name"], name, k))
+            # 頂點變形：四個角（左上、右上、右下、左下）各自的位移，播放器把四邊形拆成以中心為頂點的四個三角形來畫
+            vc = self.track(p.get("VertexCorrection"))
+            tracks[-1]["VC"] = vc if vc and any(abs(c["x"]) + abs(c["y"]) > 1e-6 for _f, v in vc for c in v["Coordinate"]) else None
+        self._trk[key] = tracks
+        return tracks
+
+    def _frame(self, da, a, f, m0, op0, prio0, out, depth):
+        """算出動畫 a 第 f 格每個零件的繪製項目，加到 out [(排序鍵, 項目)]。
+        m0／op0：外層 Instance 零件的世界矩陣與不透明度；prio0：外層的排序鍵（巢狀動畫畫在 Instance 零件的位置）。"""
+        parts = da["TableParts"]
+        tracks = self._tracks(da, a)
+        sp = [p["StatusParts"] for p in a["TableParts"]]
+        base = self.part_base.get(id(da), 0)
+        world, opac = {}, {}
+        for i, part in enumerate(parts):
+            tr = tracks[i]
+            pos = self.at(tr["Position"], f, {"x": 0.0, "y": 0.0})
+            rot = self.at(tr["Rotation"], f, {"z": 0.0})
+            scl = self.at(tr["Scaling"], f, {"x": 1.0, "y": 1.0})
+            st = (self.at(tr["Status"], f) or {}).get("Flags", ST_HIDE)
+            sx = scl["x"] * (-1 if st & ST_FLIPX else 1)
+            sy = scl["y"] * (-1 if st & ST_FLIPY else 1)
+            r = math.radians(rot.get("z", 0.0))
+            cs, sn = math.cos(r), math.sin(r)
+            local = (cs * sx, sn * sx, -sn * sy, cs * sy, pos["x"], pos["y"])
+            pid = part["IDParent"]
+            m = (local if m0 is None else _mul(m0, local)) if pid < 0 else _mul(world[pid], local)
+            world[i] = m
+            op = self.at(tr["RateOpacity"], f, 1.0) * (op0 if pid < 0 else opac[pid])
+            opac[i] = op
+            feat = part["Feature"]
+            if sp[i] & SP_UNUSED or st & ST_HIDE:
+                continue
+            prio = self.at(tr["Priority"], f, 0)
+            key = prio0 + (prio * 1000 + i) / (1000.0 ** (depth + 1)) if depth else prio * 1000 + i
+            if feat == FEATURE_INSTANCE:
+                self._instance(da, a, part, tr, f, m, op, key, out, depth)
+                continue
+            if feat not in FEATURE_NORMAL + FEATURE_MASK:
+                continue
+            cell = self.at(tr["Cell"], f)
+            if not cell or cell["IndexCell"] < 0 or cell.get("IndexCellMap", 0) < 0:
+                continue
+            ci = self.cm_offset[cell.get("IndexCellMap", 0)] + cell["IndexCell"]
+            col = self._color(self.at(tr["PartsColor"], f))
+            o2 = op * (col[5] if col else 1.0)
+            if feat in FEATURE_NORMAL and o2 <= 0:
+                continue
+            # ScalingLocal：只縮放零件本身，不影響子零件；SizeForce（強制尺寸）換算成同樣的縮放
+            lx, ly = 1.0, 1.0
+            sl = self.at(tr["ScalingLocal"], f)
+            if sl:
+                lx, ly = sl["x"], sl["y"]
+            sf = self.at(tr["SizeForce"], f)
+            if sf:
+                rc = self.cells[ci]["cell"]["Rectangle"]
+                if sf["x"] > 0 and rc["width"] > 0:
+                    lx *= sf["x"] / rc["width"]
+                if sf["y"] > 0 and rc["height"] > 0:
+                    ly *= sf["y"] / rc["height"]
+            dm = _mul(m, (lx, 0, 0, ly, 0, 0)) if (lx, ly) != (1.0, 1.0) else m
+            e = [base + i, ci] + [round(x, 4) for x in dm] + [round(o2, 3)]
+            blend = part.get("OperationBlendTarget", 0)
+            vco = self.at(tr["VC"], f)
+            vco = [round(v, 2) for c in vco["Coordinate"] for v in (c["x"], c["y"])] if vco else None
+            if vco and not any(vco):
+                vco = None
+            # ScalingTexture：貼圖座標以 cell 中心縮放（數值越大，顯示的貼圖範圍越小）
+            ts = self.at(tr["ScalingTexture"], f)
+            ts = [round(ts["x"], 4), round(ts["y"], 4)] if ts and (ts["x"], ts["y"]) != (1.0, 1.0) else None
+            extra = [blend if blend not in (-1,) else 0,
+                     col[:5] if col and not (col[0] == 0 and col[4] <= 0) else None, vco, ts]
+            while extra and not extra[-1]:
+                extra.pop()
+            e += extra
+            out.append((key, e))
+
+    def _instance(self, da, a, part, tr, f, m, op, key, out, depth):
+        """Instance 零件：被引用的動畫依最近一個有效的播放設定（開始格、次數、速度、來回播放）算出現在的格數。"""
+        sub = self._sub(part)
+        if sub is None or depth > 3:
+            return
+        sda, sa = sub
+        n = sa["CountFrame"]
+        labels = {lb.get("Name"): lb.get("Frame", 0) for lb in sa.get("TableLabel") or [] if isinstance(lb, dict)}
+        lab = lambda name, dflt: dflt if not name or name == "_start" and dflt == 0 else (
+            0 if name == "_start" else n - 1 if name == "_end" else labels.get(name, dflt))
+        kf, v = 0, None
+        for fr, x in tr["Instance"] or []:
+            if fr > f:
+                break
+            kf, v = fr, x
+        if v is None or not v["Flags"] & INST_VALID:
+            # 沒有有效的播放設定：照 prefab 的初始設定從第 0 格開始無限循環
+            kf, v = 0, {"Flags": INST_VALID, "PlayCount": 0, "RateTime": 1.0, "OffsetStart": 0, "OffsetEnd": 0,
+                        "LabelStart": "", "LabelEnd": ""}
+        s0 = max(0, min(n - 1, lab(v.get("LabelStart"), 0) + (v.get("OffsetStart") or 0)))
+        s1 = max(s0, min(n - 1, lab(v.get("LabelEnd"), n - 1) + (v.get("OffsetEnd") or 0)))
+        length = s1 - s0 + 1
+        t = int((f - kf) * (v.get("RateTime") or 1.0) * sa["FramePerSecond"] / max(1, a["FramePerSecond"]))
+        cnt = v.get("PlayCount") or 0
+        pingpong = v["Flags"] & INST_PINGPONG
+        span = length * (2 if pingpong else 1)
+        loops = t // span if span else 0
+        if cnt > 0 and loops >= cnt:
+            sf = s0 if pingpong else s1
+        else:
+            k = t % span if span else 0
+            sf = s0 + (k if k < length else span - 1 - k)
+        self._frame(sda, sa, sf, m, op, key, out, depth + 1)
+
+    def _sub(self, part):
+        """Instance 零件引用的動畫（prefab 上的 DataAnimation 與動畫名稱）；必須和本體共用同一個 CellMap。"""
+        pid = (part.get("PrefabUnderControl") or {}).get("m_PathID")
+        name = part.get("NameAnimationUnderControl")
+        if not pid:
+            return None
+        if pid not in self._subs:
+            sda = None
+            go = self.objs.get(pid)
+            try:
+                for c in go.read_typetree()["m_Component"] if go else []:
+                    o = self.objs.get(c["component"]["m_PathID"])
+                    if o is None or o.type.name != "MonoBehaviour":
+                        continue
+                    t = o.read_typetree()
+                    if "DataAnimation" in t:
+                        if t["DataCellMap"]["m_PathID"] != self.dc_pid:
+                            self.warn.append("巢狀動畫 %s 使用不同的 CellMap" % part["Name"])
+                            break
+                        dao = self.objs.get(t["DataAnimation"]["m_PathID"])
+                        sda = dao.read_typetree() if dao else None
+                        break
+            except (KeyError, TypeError):
+                sda = None
+            if sda is not None:
+                self.part_base[id(sda)] = len(self.all_parts)
+                self.all_parts += [dict(p, Name=sda["m_Name"] + "/" + p["Name"]) for p in sda["TableParts"]]
+            self._subs[pid] = sda
+        sda = self._subs[pid]
+        if sda is None:
+            self.warn.append("找不到巢狀動畫 %s" % part["Name"])
+            return None
+        sa = next((x for x in sda["TableAnimation"] if x["Name"] == name), None)
+        if sa is None:
+            self.warn.append("巢狀動畫 %s 沒有動畫 %s" % (part["Name"], name))
+            return None
+        return sda, sa
 
     def user_data(self, anim_name):
         """動畫裡的 UserData 指令 [[格, 文字], ...]：遊戲依這些指令跳格、換動畫、播音效、等待點擊、解除故事的等待。"""
@@ -255,16 +417,21 @@ class Effect:
 
     def anim_cells(self, anim_name):
         """這個動畫實際顯示過的 cell 名稱（key；依第一次出現排序）。"""
+        if anim_name in self._cells_used:
+            return self._cells_used[anim_name]
         seen = []
         for fr in self.bake(anim_name)["f"]:
             for e in fr:
                 k = self.cells[e[1]]["key"]
                 if k not in seen:
                     seen.append(k)
+        self._cells_used[anim_name] = seen
         return seen
 
     def anim_texts(self, anim_name):
         out = []
+        if not self.texts:
+            return out
         for c in self.anim_cells(anim_name):
             t = self.texts.get(c)
             if t and t["text"] not in out:
@@ -329,13 +496,13 @@ class Effect:
                     txt["lines"] = self._ink_lines(crop, box, len(lines), c["key"])
                 d["txt"] = txt
             cells.append(d)
-        parts = [{"n": p["Name"], "mask": p["Feature"] in FEATURE_MASK} for p in self.parts]
         anims = {}
         for an in anim_names or sorted(self.anims):
             b = self.bake(an)
             sp = [q["StatusParts"] for q in self.anims[an]["TableParts"]]
             b["thru"] = [i for i, v in enumerate(sp) if v & SP_NOMASK]
             anims[an] = b
+        parts = [{"n": p["Name"], "mask": p["Feature"] in FEATURE_MASK} for p in self.all_parts]
         data = {"name": self.name, "tex": ["tex%d.png" % i for i in range(len(imgs))],
                 "parts": parts, "cells": cells, "anims": anims}
         with open(os.path.join(out_dir, "ss.js"), "w", encoding="utf-8") as f:
@@ -372,7 +539,7 @@ def effect(gd, name):
 
 def export_effect(gd, name, out_dir):
     ex = effect(gd, name)
-    only = effect_texts().get(name, {}).get("_anims")
+    only = effect_texts().get(name.partition("@")[0], {}).get("_anims")
     data = ex.export(out_dir, [a for a in only if a in ex.anims] if only else None)
     return data, sorted(set(ex.warn))
 

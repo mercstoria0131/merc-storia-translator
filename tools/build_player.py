@@ -199,6 +199,26 @@ class Builder:
         except OSError:
             return {"se": [], "bgm": []}
 
+    def asset_common_texture(self, name):
+        """劇本的 CommonTexture（Common/<名稱>.png）→ assets/ct/<檔名>.png。"""
+        p = os.path.join(OUT, "assets", "ct", name.split("/")[-1] + ".png")
+        if os.path.exists(p):
+            return
+
+        def run():
+            import UnityPy
+            path = self.g.bundle_path("Common", "Assets/ExternalResources/Common/%s.png" % name)
+            if not path:
+                self.log("  ! 找不到圖片 %s" % name)
+                return False
+            for o in UnityPy.load(path).objects:
+                if o.type.name == "Texture2D":
+                    os.makedirs(os.path.dirname(p), exist_ok=True)
+                    o.read().image.save(p)
+                    return True
+            return False
+        self._once("ct:" + name, run)
+
     def asset_prefab(self, name):
         """劇本的 RawPrefab 粒子特效（tools/timeline.py export_prefab）→ assets/prefab/<名稱>/tl.js。"""
         d = os.path.join(OUT, "assets", "prefab", name)
@@ -240,7 +260,7 @@ class Builder:
         pos_table = self.g.master()["actressPosition"]
         zh_lines = (zh or {}).get("lines", {})
         need_bg, need_tex, need_bgm, need_se, need_movie, need_unit = set(), set(), set(), set(), set(), set()
-        need_tl, need_raw = set(), set()
+        need_tl, need_raw, need_ct = set(), set(), set()
         tl_tr = {}       # 演出名稱 → 全部譯文（跨場景共用）
         need_ss, ss_tr = set(), {}   # SpriteStudio 特效名稱；特效名稱 → 圖上台詞的譯文
         scenes = []
@@ -293,7 +313,8 @@ class Builder:
                 ak = [k for k, a in zip(ak, ap)
                       if not (a.get("assetType") == "EffectSpriteStudio"
                               and spritestudio.supported(a.get("assetName"), a.get("animationName")))
-                      and not (a.get("assetType") == "RawPrefab" and a.get("assetName") in RAW_PREFABS)]
+                      and not (a.get("assetType") == "RawPrefab" and a.get("assetName") in RAW_PREFABS)
+                      and a.get("assetType") != "CommonTexture"]
             # RawPrefab 粒子特效：位置、縮放；深度（position.z）大於 0 畫在角色後面
             raw = [{"name": a["assetName"], "pos": (a.get("position") or [0, 0, 0])[:2],
                     "sc": (a.get("scale") or [1, 1])[:2], "z": (a.get("position") or [0, 0, 0])[2]}
@@ -301,6 +322,15 @@ class Builder:
             if raw:
                 sc["raw"] = raw
                 need_raw.update(r["name"] for r in raw)
+            # CommonTexture：一張圖片（例如插入的特寫）；scale 是顯示大小（單位），position 是中心，z > 0 畫在角色後面
+            ct = [{"name": a["assetName"].split("/")[-1], "pos": (a.get("position") or [0, 0, 0])[:2],
+                   "sc": (a.get("scale") or [1, 1])[:2], "z": ((a.get("position") or []) + [0, 0, 0])[2]}
+                  for a in ap if a.get("assetType") == "CommonTexture" and a.get("assetName")]
+            if ct:
+                sc["ct"] = ct
+                for a in ap:
+                    if a.get("assetType") == "CommonTexture" and a.get("assetName"):
+                        need_ct.add(a["assetName"])
             keys = [k for k in ak if k]
             if keys:
                 sc["fxa"] = keys
@@ -330,6 +360,24 @@ class Builder:
                                "emo": c["emotion"], "on": c["active"], "fp": fp[:2],
                                "off": c["offset"][:2], "sc": c["scale"][:2],
                                "ap": ap.get("type") if ap.get("type") not in (None, "None") else None}
+                # 感情圖示：位置＝臉的中心＋表的 emotion × 2＋每種感情的偏移（y 向上），
+                # 換算成立繪框左上角為原點的 px；Scout 沒有臉的位置，以立繪中心為準
+                emo = c["emotion"]
+                import spritestudio
+                if emo in spritestudio.EMOTIONS:
+                    en, _d, _c, (ox, oy) = spritestudio.EMOTIONS[emo]
+                    ev = pos_table.get(c["textureId"], {}).get("emotion", [0, 0, 0])
+                    if scout:
+                        cx, cy = 350, 394
+                    else:
+                        bw, bh, fs = (400, 500, 200) if c["type"] == "Navi" else (700, 788, 150)
+                        cx, cy = fp[0] + fs / 2, fp[1] + fs / 2
+                    chars[slot]["ep"] = [round(cx + 2 * ev[0] + ox, 1), round(cy - 2 * ev[1] - oy, 1)]
+                    chars[slot]["en"] = "emotion_" + en
+                    chars[slot]["ea"] = spritestudio.effect(self.g, "emotion_" + en).initial
+                    if emo in ("汗1", "怒", "喜", "眠", "ぐるぐる"):
+                        chars[slot]["el"] = True        # 原版無限循環到換感情為止；其他播一次就隱藏
+                    need_ss.add("emotion_" + en)
             sc["ch"] = chars
             # Timeline 演出：名稱＋台詞對照（原文 → 譯文），譯文索引見 pipeline.timeline_line_index
             n = 0
@@ -362,10 +410,11 @@ class Builder:
                     ss_tr.setdefault(e["name"], {}).update(tr)
                     need_ss.add(e["name"])
                     # 深度（position.z）：大於 0 畫在角色後面（例如ぱっぱかぱん的放射光），其餘畫在角色前面（集中線等）
-                    z = next(((a.get("position") or [0, 0, 0])[2] for a in s.get("assetParams") or []
-                              if a.get("assetName") == e["name"]), 0)
+                    # 同一場景可以同時有多個特效（例如霧＋受擊），以 spriteStudioName 區分（同一特效也可能放好幾個）
                     it = {"name": e["name"], "anim": e["anim"], "pos": e["pos"], "sc": e["scale"],
-                          "n": e["times"], "delay": e["delay"], "z": z}
+                          "n": e["times"], "delay": e["delay"], "z": e.get("z", 0)}
+                    if e.get("key") and e["key"] != e["name"]:
+                        it["k"] = e["key"]
                     # 同一特效接續播放的規則：forcePlay＝同一段動畫也重播；frameReset＝換動畫時從第 0 格開始
                     # wait：這個場景是 waitTarget，動畫送出 enable_tap_for_story 之前不能點擊前進
                     for k, o in (("force", "fp"), ("reset", "fr"), ("wait", "wait")):
@@ -391,6 +440,8 @@ class Builder:
                 t["tr"] = tl_tr.get(t["name"], {})
         for name in need_ss:
             self.asset_ss(name)
+        for name in need_ct:
+            self.asset_common_texture(name)
         for name in need_raw:
             self.asset_prefab(name)
         for name in need_tl:

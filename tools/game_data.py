@@ -387,16 +387,26 @@ class GameData:
                 n = a.get("assetName")
                 if a.get("assetType") != "EffectSpriteStudio" or not spritestudio.supported(n, a.get("animationName")):
                     continue
+                # spriteStudioName 指定資料夾裡的 prefab；劇本指定的動畫不存在時，原版播放 prefab 的初始動畫
+                fid = spritestudio.effect_id(n, a.get("spriteStudioName"))
                 try:
-                    texts = spritestudio.effect(self, n).anim_texts(a.get("animationName"))
+                    ef = spritestudio.effect(self, fid)
                 except (KeyError, OSError):
                     continue
-                new = [t for t in texts if (n, t) not in seen]
-                seen.update((n, t) for t in new)
+                anim = a.get("animationName")
+                if anim not in ef.anims:
+                    anim = ef.initial
+                try:
+                    texts = ef.anim_texts(anim)
+                except (KeyError, OSError):
+                    continue
+                new = [t for t in texts if (fid, t) not in seen]
+                seen.update((fid, t) for t in new)
                 sc.setdefault("ssfx", []).append({
-                    "name": n, "anim": a.get("animationName"), "texts": new,
+                    "name": fid, "anim": anim, "texts": new,
                     "pos": (a.get("position") or [0, 0])[:2], "scale": (a.get("scale") or [1, 1])[:2],
                     "times": a.get("playTimes", 1), "delay": a.get("delay", 0),
+                    "key": a.get("spriteStudioName") or n, "z": ((a.get("position") or []) + [0, 0, 0])[2],
                     "force": bool(a.get("forcePlay")), "reset": bool(a.get("frameReset")),
                     "wait": bool(sc.get("waitTarget")) and sc.get("waitTarget") in (a.get("spriteStudioName"), n)})
         return d

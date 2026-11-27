@@ -267,8 +267,9 @@ void main(){
   // ------------------------------------------------------------------ 粒子
   class Emitter {
     constructor(ps, seed) { this.ps = ps; this.seed = seed; this.reset(); }
-    reset() { this.t = 0; this.parts = []; this.acc = 0; this.r = rng(this.seed * 7919 + 13); this.bursted = new Set(); this.prewarmed = false; }
-    spawn(n, M, scale) {
+    reset() { this.t = 0; this.parts = []; this.acc = 0; this.r = rng(this.seed * 7919 + 13); this.bursted = new Set(); this.prewarmed = false; this.inst = []; }
+    // inst：子發射器的一次發射（位置在世界座標，跟著父粒子或停在父粒子消失的位置）；生成的粒子一律用世界座標
+    spawn(n, M, scale, inst) {
       const ps = this.ps, r = this.r, sh = ps.shape;
       const tn = ps.dur > 0 ? (this.t % ps.dur) / ps.dur : 0;
       for (let k = 0; k < n && this.parts.length < (ps.max || 1000); k++) {
@@ -302,14 +303,67 @@ void main(){
           p = [p[0] + sh.pos[0], p[1] + sh.pos[1], p[2] + sh.pos[2]];
         }
         const rr = [r(), r(), r(), r(), r(), r(), r()];
-        const speed = mm(ps.v0, tn, rr[0]), life = Math.max(0.01, mm(ps.life, tn, rr[1]));
+        const speed = mm(ps.v0, tn, rr[0]);
+        let life = Math.max(0.01, mm(ps.life, tn, rr[1]));
         let vel = d.map((v) => v * speed);
-        if (ps.space === 1 && M) {                     // World：生成時就換到世界座標
+        const world = ps.space === 1 || !!inst;
+        if (world && M) {                              // World：生成時就換到世界座標（子發射器：以父粒子的位置為原點）
+          const o = xf(M, 0, 0, 0);
           p = xf(M, p[0], p[1], p[2]);
-          const o = xf(M, 0, 0, 0), v2 = xf(M, vel[0], vel[1], vel[2]); vel = [v2[0] - o[0], v2[1] - o[1], v2[2] - o[2]];
+          if (inst) p = [p[0] - o[0] + inst.pos[0], p[1] - o[1] + inst.pos[1], p[2] - o[2] + inst.pos[2]];
+          const v2 = xf(M, vel[0], vel[1], vel[2]); vel = [v2[0] - o[0], v2[1] - o[1], v2[2] - o[2]];
         }
-        this.parts.push({ age: 0, life, p, v: vel, size: mm(ps.size, tn, rr[2]) * (ps.space === 1 ? scale : 1), rot: mm(ps.rot0, tn, rr[3]) * 180 / Math.PI, rs: rr[4], col: mmgrad(ps.color, tn, rr[5], rr[6]), r: rr });
+        let size = mm(ps.size, tn, rr[2]) * (world ? scale : 1), sizeY = ps.sizeY ? mm(ps.sizeY, tn, rr[2]) * (world ? scale : 1) : null;
+        let col = mmgrad(ps.color, tn, rr[5], rr[6]), rot = mm(ps.rot0, tn, rr[3]) * 180 / Math.PI;
+        if (inst) {
+          // 子發射器繼承父粒子的屬性：1 顏色、2 大小、4 旋轉、8 生命
+          if (inst.props & 1) col = col.map((v, k) => v * inst.col[k]);
+          if (inst.props & 2) { size *= inst.size; if (sizeY != null) sizeY *= inst.size; }
+          if (inst.props & 4) rot += inst.rot;
+          if (inst.props & 8) life *= inst.life;
+          if (ps.inheritVel && inst.vel) { const k = mm(ps.inheritVel.c, 0, rr[0]); vel = vel.map((v, i) => v + inst.vel[i] * k); }
+        }
+        const q = { age: 0, life, p, v: vel, size, sizeY, rot, rs: rr[4], col, r: rr, world };
+        if (ps.trail && r() <= (ps.trail.ratio == null ? 1 : ps.trail.ratio)) { q.trail = []; q.tlife = Math.max(0.01, mm(ps.trail.life, 0, r()) * life); }
+        this.parts.push(q);
+        // 出生時的子發射器：跟著這個粒子持續發射
+        if (ps.sub) for (const sb of ps.sub) if (sb.type === 0 && this.r() <= sb.prob) this.trigger(sb, q, M);
       }
+    }
+    // 子發射器：在子系統加一次發射（follow＝父粒子，跟著它移動直到它消失）
+    trigger(sb, q, M) {
+      const h = this.hub && this.hub(sb.node); if (!h) return;
+      const pos = q.world || !M ? q.p.slice() : xf(M, q.p[0], q.p[1], q.p[2]);
+      let vel = q.v;
+      if (!q.world && M) { const o = xf(M, 0, 0, 0), v2 = xf(M, vel[0], vel[1], vel[2]); vel = [v2[0] - o[0], v2[1] - o[1], v2[2] - o[2]]; }
+      h.e.inst.push({ t: 0, acc: 0, bursted: new Set(), pos, vel, follow: sb.type === 0 ? q : null, parentM: M,
+                      props: sb.props, col: q.col, size: q.size || 1, rot: q.rot, life: q.life });
+    }
+    // 子發射器每一次發射的進度：rate／bursts 依子系統自己的時間
+    stepInst(dt, M, scale) {
+      const ps = this.ps, dur = ps.dur || 1;
+      for (const it of this.inst) {
+        if (it.follow) {
+          const q = it.follow;
+          if (q.age >= q.life) { it.dead = true; continue; }
+          it.pos = q.world || !it.parentM ? q.p.slice() : xf(it.parentM, q.p[0], q.p[1], q.p[2]);
+        }
+        const prevT = it.t; it.t += dt;
+        if (!ps.loop && it.t > dur) { it.dead = true; continue; }
+        const tn = (it.t % dur) / dur;
+        if (ps.rate) { it.acc += mm(ps.rate, tn, this.r()) * dt; const n = Math.floor(it.acc); it.acc -= n; if (n > 0) this.spawn(n, M, scale, it); }
+        const cycle = Math.floor(it.t / dur);
+        for (let bi = 0; bi < ps.bursts.length; bi++) {
+          const b = ps.bursts[bi];
+          const nc = b.cycles > 0 ? b.cycles : Math.max(1, Math.ceil((dur - b.t) / Math.max(0.01, b.iv || 0.01)));
+          for (let c = 0; c < nc; c++) {
+            const bt = cycle * dur + b.t + c * (b.iv || 0), key = cycle + ":" + bi + ":" + c;
+            if (bt <= it.t && bt > prevT - 1e-6 && !it.bursted.has(key)) { it.bursted.add(key); this.spawn(Math.round(mm(b.n, tn, this.r())), M, scale, it); }
+          }
+        }
+        if (it.t > dur * 8 && !it.follow) it.dead = true;
+      }
+      this.inst = this.inst.filter((it) => !it.dead);
     }
     step(dt, M, scale) {
       const ps = this.ps;
@@ -321,7 +375,8 @@ void main(){
       }
       dt *= ps.speed || 1;
       const prevT = this.t; this.t += dt;
-      const playing = ps.loop || this.t <= ps.dur;
+      const playing = !ps.isSub && (ps.loop || this.t <= ps.dur);
+      if (this.inst.length) this.stepInst(dt, M, scale);
       const tn = ps.dur > 0 ? (this.t % ps.dur) / ps.dur : 0;
       if (playing) {
         if (ps.rate) { this.acc += mm(ps.rate, tn, this.r()) * dt; const n = Math.floor(this.acc); this.acc -= n; if (n > 0) this.spawn(n, M, scale); }
@@ -342,10 +397,16 @@ void main(){
         q.age += dt;
         const lt = q.age / q.life;
         if (ps.vel) { /* 速度模組：加上額外速度（以位移方式近似） */
-          const vx = mm(ps.vel[0], lt, q.r[0]), vy = mm(ps.vel[1], lt, q.r[1]), vz = mm(ps.vel[2], lt, q.r[2]);
+          let vx = mm(ps.vel[0], lt, q.r[0]), vy = mm(ps.vel[1], lt, q.r[1]), vz = mm(ps.vel[2], lt, q.r[2]);
+          // 世界座標模擬的粒子：速度要乘上發射器的縮放（縮放模式 Shape 除外）；本地座標的速度還要經過旋轉
+          if (q.world && M && ps.scaling !== 2) [vx, vy, vz] = toWorld(M, vx, vy, vz, ps.velSpace);
           q.p[0] += vx * dt; q.p[1] += vy * dt; q.p[2] += vz * dt;
         }
-        if (ps.force) { q.v[0] += mm(ps.force[0], lt, q.r[0]) * dt; q.v[1] += mm(ps.force[1], lt, q.r[1]) * dt; q.v[2] += mm(ps.force[2], lt, q.r[2]) * dt; }
+        if (ps.force) {
+          let fx = mm(ps.force[0], lt, q.r[0]), fy = mm(ps.force[1], lt, q.r[1]), fz = mm(ps.force[2], lt, q.r[2]);
+          if (q.world && M && ps.scaling !== 2) [fx, fy, fz] = toWorld(M, fx, fy, fz, ps.forceSpace);
+          q.v[0] += fx * dt; q.v[1] += fy * dt; q.v[2] += fz * dt;
+        }
         if (ps.drag) { const k = Math.max(0, 1 - mm(ps.drag, lt, q.r[3]) * dt); q.v = q.v.map((v) => v * k); }
         if (ps.damp && ps.limit) {
           const lim = mm(ps.limit, lt, q.r[3]), sp = Math.hypot(q.v[0], q.v[1], q.v[2]);
@@ -354,9 +415,33 @@ void main(){
         q.v[1] -= g * dt;
         q.p[0] += q.v[0] * dt; q.p[1] += q.v[1] * dt; q.p[2] += q.v[2] * dt;
         if (ps.rs) q.rot += mm(ps.rs, lt, q.rs) * dt * 180 / Math.PI;
+        if (ps.rbs) q.rot += mm(ps.rbs.c, speedT(ps.rbs, q), q.rs) * dt * 180 / Math.PI;
+        if (q.trail) {
+          // 拖尾：記錄走過的位置（世界座標），超過拖尾壽命的點去掉
+          const w = q.world || !M ? q.p : xf(M, q.p[0], q.p[1], q.p[2]);
+          const last = q.trail[q.trail.length - 1];
+          if (!last || Math.hypot(w[0] - last[0], w[1] - last[1]) >= (ps.trail.minDist || 0.01)) q.trail.push([w[0], w[1], q.age]);
+          while (q.trail.length && q.age - q.trail[0][2] > q.tlife) q.trail.shift();
+        }
+      }
+      // 死亡時的子發射器：在粒子消失的位置發射
+      if (ps.sub && ps.sub.some((sb) => sb.type === 2)) {
+        for (const q of this.parts) if (q.age >= q.life) for (const sb of ps.sub) if (sb.type === 2 && this.r() <= sb.prob) this.trigger(sb, q, M);
       }
       this.parts = this.parts.filter((q) => q.age < q.life);
     }
+  }
+
+  // 發射器的縮放／旋轉套到向量：worldSpace＝向量本來就是世界方向，只乘各軸的縮放
+  function toWorld(M, x, y, z, worldSpace) {
+    if (worldSpace) return [x * Math.hypot(M[0], M[4], M[8]), y * Math.hypot(M[1], M[5], M[9]), z * Math.hypot(M[2], M[6], M[10])];
+    return [M[0] * x + M[1] * y + M[2] * z, M[4] * x + M[5] * y + M[6] * z, M[8] * x + M[9] * y + M[10] * z];
+  }
+
+  // 依速度改變的模組：速度在 range 內換算成 0～1
+  function speedT(m, q) {
+    const sp = Math.hypot(q.v[0], q.v[1], q.v[2]), a = m.range[0], b = m.range[1];
+    return b > a ? clamp((sp - a) / (b - a), 0, 1) : 0;
   }
 
   // ------------------------------------------------------------------ 播放器
@@ -628,8 +713,9 @@ void main(){
       for (let i = 0; i < N.length; i++) {
         const ps = N[i].ps; if (!ps) continue;
         let e = this.emitters[i];
-        if (A[i] && !this.prevActive[i]) { if (!e) e = this.emitters[i] = new Emitter(ps, i + 1); else e.reset(); if (!ps.awake) e.off = true; }
-        if (!A[i]) { if (e) e.parts = []; continue; }
+        if (A[i] && !this.prevActive[i]) { if (!e) e = this.emitters[i] = new Emitter(ps, i + 1); else e.reset(); if (!ps.awake && !ps.isSub) e.off = true; }
+        if (!A[i]) { if (e) { e.parts = []; e.inst = []; } continue; }
+        if (e && !e.hub) e.hub = (k) => { const n = N[k]; if (!n || !n.ps || !A[k]) return null; let s = this.emitters[k]; if (!s) s = this.emitters[k] = new Emitter(n.ps, k + 1); return { e: s }; };
         if (e && !e.off) e.step(dt, W[i], Math.hypot(W[i][0], W[i][4]));
       }
       this.prevActive = A;
@@ -786,11 +872,19 @@ void main(){
       for (const q of e.parts) {
         const lt = q.age / q.life;
         let p = q.p;
-        if (ps.space !== 1) p = xf(M, p[0], p[1], p[2]);
-        const size = q.size * (ps.sol ? mm(ps.sol, lt, q.r[2]) : 1) * (ps.space === 1 ? 1 : scale) / 2;
+        if (!q.world) p = xf(M, p[0], p[1], p[2]);
+        const sk = q.world ? 1 : scale;
+        const spT = ps.sbs || ps.cbs ? q : null;
+        const sbs = ps.sbs ? mm(ps.sbs.c, speedT(ps.sbs, q), q.r[2]) : 1;
+        const size = q.size * (ps.sol ? mm(ps.sol, lt, q.r[2]) : 1) * sbs * sk / 2;
+        // 3D 大小（x、y 分開）：高度另外算
+        const sizeH = (q.sizeY != null ? q.sizeY : q.size) * (ps.solY ? mm(ps.solY, lt, q.r[2]) : ps.sol ? mm(ps.sol, lt, q.r[2]) : 1)
+          * (ps.sbs ? (ps.sbs.y ? mm(ps.sbs.y, speedT(ps.sbs, q), q.r[2]) : sbs) : 1) * sk / 2;
         let col = q.col.slice();
         if (ps.col) { const c2 = mmgrad(ps.col, lt, q.r[5], lt); col = col.map((v, k) => v * c2[k]); }
+        if (ps.cbs) { const t2 = speedT(ps.cbs, spT); const c2 = mmgrad(ps.cbs.g, t2, q.r[5], t2); col = col.map((v, k) => v * c2[k]); }
         for (let k = 0; k < 4; k++) col[k] *= mi.tint[k];
+        if (q.trail && q.trail.length) this.drawTrail(ps, q, p, size, col, lt);
         if (col[3] <= 0.002 || size <= 0) continue;
         let u0 = 0, v0 = 0, u1 = 1, v1 = 1, ax = 1, ay = 1, px = 0.5, py = 0.5, trim = null;
         if (sheet && sheet.spr && sheet.spr.length) {
@@ -805,8 +899,17 @@ void main(){
           }
         }
         // Unity 的粒子旋轉正值為順時針；精靈圖以樞紐點為中心
-        const a = -q.rot * Math.PI / 180, ca = Math.cos(a), sa = Math.sin(a);
-        const W2 = size * 2 * ax, H2 = size * 2 * ay;
+        let a = -q.rot * Math.PI / 180;
+        let W2 = size * 2 * ax, H2 = sizeH * 2 * ay;
+        if (R.mode === 1) {
+          // 延展看板：沿著移動方向拉長（長度＝大小 × lengthScale ＋ 速度 × velocityScale）
+          let vx = q.v[0], vy = q.v[1];
+          if (!q.world) { const o = xf(M, 0, 0, 0), v2 = xf(M, vx, vy, q.v[2]); vx = v2[0] - o[0]; vy = v2[1] - o[1]; }
+          const sp = Math.hypot(vx, vy);
+          a = Math.atan2(vy, vx);
+          W2 = size * 2 * (R.lenScale || 0) + sp * (R.velScale || 0); H2 = size * 2;
+        }
+        const ca = Math.cos(a), sa = Math.sin(a);
         let x0 = -px * W2, x1 = (1 - px) * W2, y0 = -py * H2, y1 = (1 - py) * H2;
         if (trim) { x0 += trim[0] * W2; x1 = x0 + trim[2] * W2; y0 += trim[1] * H2; y1 = y0 + trim[3] * H2; }
         const P = (x, y) => [p[0] + ca * x - sa * y, p[1] + sa * x + ca * y];
@@ -818,6 +921,32 @@ void main(){
         const c00 = P(x0, y0), c10 = P(x1, y0), c11 = P(x1, y1), c01 = P(x0, y1);
         const verts = [c00[0], c00[1], u0, v1, c10[0], c10[1], u1, v1, c11[0], c11[1], u1, v0, c01[0], c01[1], u0, v0];
         this.gl.draw(verts, [0, 1, 2, 0, 2, 3], { tex, blend: mi.blend, color: col });
+      }
+    }
+    // 粒子拖尾：從最舊的點連到粒子現在的位置，寬度依 widthOverTrail，顏色依粒子顏色與拖尾的漸層
+    drawTrail(ps, q, head, size, pcol, lt) {
+      const T = ps.trail, pts = q.trail.map((x) => [x[0], x[1], x[2]]).concat([[head[0], head[1], q.age]]);
+      if (pts.length < 2) return;
+      let tex = this.gl.dot, blend = "alpha", tint = [1, 1, 1, 1];
+      if (T.mat != null && T.mat >= 0) {
+        const mi = this.matInfo(T.mat, { mat: {} }), Mt = mi.M;
+        const tk = Mt && (Mt.tex._MainTex || Object.values(Mt.tex)[0]);
+        if (tk && this.texTex[tk.tex]) tex = this.texTex[tk.tex];
+        blend = mi.blend || "alpha"; tint = mi.tint || tint;
+      }
+      const base = (T.inheritCol ? pcol : [1, 1, 1, 1]).map((v, k) => v * mmgrad(T.col, lt, q.r[5], lt)[k] * tint[k]);
+      const n = pts.length;
+      for (let k = 0; k < n - 1; k++) {
+        const a = pts[k], b = pts[k + 1], u0 = k / (n - 1), u1 = (k + 1) / (n - 1);
+        const dx = b[0] - a[0], dy = b[1] - a[1], l = Math.hypot(dx, dy) || 1, nx = -dy / l, ny = dx / l;
+        // u：0＝最舊（尾端）、1＝粒子（頭）；widthOverTrail／colorOverTrail 的 0 是頭
+        const w0 = (T.width ? mm(T.width, 1 - u0, q.r[2]) : 1) * (T.sizeW ? size : 1), w1 = (T.width ? mm(T.width, 1 - u1, q.r[2]) : 1) * (T.sizeW ? size : 1);
+        const ct = mmgrad(T.colTrail, 1 - (u0 + u1) / 2, q.r[5], 1 - (u0 + u1) / 2);
+        const col = base.map((v, i) => v * ct[i]);
+        if (col[3] <= 0.002) continue;
+        const verts = [a[0] - nx * w0, a[1] - ny * w0, u0, 0, b[0] - nx * w1, b[1] - ny * w1, u1, 0,
+                       b[0] + nx * w1, b[1] + ny * w1, u1, 1, a[0] + nx * w0, a[1] + ny * w0, u0, 1];
+        this.gl.draw(verts, [0, 1, 2, 0, 2, 3], { tex, blend, color: col });
       }
     }
   }

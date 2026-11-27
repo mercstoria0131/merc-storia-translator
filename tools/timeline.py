@@ -198,7 +198,23 @@ class TimelineExporter:
         self.director = None
         self._pending_animators = []
         self._cameras, self._rt_views, self._mr_node = [], [], {}
+        self.ps_node = {}
         self._walk(root, -1)
+        # 子發射器（SubModule）：換成節點編號；被當作子發射器的粒子系統不會自己發射
+        for n in self.nodes:
+            ps = n.get("ps")
+            if not ps or "_sub" not in ps:
+                continue
+            subs = []
+            for k, typ, props, prob in ps.pop("_sub"):
+                q = self.ps_node.get(k)
+                if q is None or typ not in (0, 2):
+                    self.warn.append("%s：未模擬的子發射器（類型 %d）" % (n["name"], typ))
+                    continue
+                subs.append({"node": q, "type": typ, "props": props, "prob": prob})
+                self.nodes[q]["ps"]["isSub"] = True
+            if subs:
+                ps["sub"] = subs
         # RenderTexture 攝影機：攝影機只拍 mask 內的圖層，結果貼在 renderTextureMeshRenderer 的平面上
         self.cameras = []
         cam_by_key = {c["key"]: c for c in self._cameras}
@@ -240,6 +256,7 @@ class TimelineExporter:
                 self._mesh_renderer(node, go_key, ck)
             elif ty == "ParticleSystem":
                 node["ps"] = self._particle(ck, go_key)
+                self.ps_node[ck] = idx
             elif ty == "Animator":
                 self.animator_node[ck] = idx
                 self._pending_animators.append((idx, ck))
@@ -477,6 +494,7 @@ class TimelineExporter:
         fo = t.get("ForceModule", {})
         if fo.get("enabled"):
             out["force"] = [self._minmax(fo[k]) for k in ("x", "y", "z")]
+            out["forceSpace"] = bool(fo.get("inWorldSpace", False))
         cl = t.get("ClampVelocityModule", {})
         if cl.get("enabled"):
             out["drag"] = self._minmax(cl.get("drag"))
@@ -493,10 +511,55 @@ class TimelineExporter:
             if uv.get("mode") == 1:      # Sprites 模式：依序使用指定的精靈圖
                 spr = [self._sprite_index(self.ref(x.get("sprite"), key)) for x in uv.get("sprites") or []]
                 out["sheet"]["spr"] = [i for i in spr if i >= 0]
+        # 3D 大小：x、y 分開（z 在 2D 畫面上看不到）；3D 旋轉只取 z（startRotation 就是 z）
+        if init.get("size3D"):
+            out["sizeY"] = self._minmax(init.get("startSizeY"))
+        if sz.get("enabled") and sz.get("separateAxes"):
+            out["solY"] = self._minmax(sz.get("y"))
+        # 依速度改變的旋轉、大小、顏色：速度在 range 範圍內換算成 0～1
+        m = t.get("RotationBySpeedModule") or {}
+        if m.get("enabled"):
+            out["rbs"] = {"c": self._minmax(m["curve"]), "range": [m["range"]["x"], m["range"]["y"]]}
+        m = t.get("SizeBySpeedModule") or {}
+        if m.get("enabled"):
+            out["sbs"] = {"c": self._minmax(m["curve"]), "range": [m["range"]["x"], m["range"]["y"]]}
+            if m.get("separateAxes"):
+                out["sbs"]["y"] = self._minmax(m.get("y"))
+        m = t.get("ColorBySpeedModule") or {}
+        if m.get("enabled"):
+            out["cbs"] = {"g": self._mmgrad(m["gradient"]), "range": [m["range"]["x"], m["range"]["y"]]}
+        # 子發射器：出生時（0，跟著粒子持續發射）、死亡時（2，在消失的位置發射一次）
+        m = t.get("SubModule") or {}
+        if m.get("enabled"):
+            out["_sub"] = [(self.ref(x["emitter"], key), x.get("type", 0), x.get("properties", 0), x.get("emitProbability", 1.0))
+                           for x in m.get("subEmitters") or [] if self.ref(x["emitter"], key)]
+        m = t.get("InheritVelocityModule") or {}
+        if m.get("enabled"):
+            out["inheritVel"] = {"mode": m.get("m_Mode", 0), "c": self._minmax(m.get("m_Curve"))}
+        m = t.get("TrailModule") or {}
+        if m.get("enabled"):
+            out["trail"] = {"mode": m.get("mode", 0), "ratio": m.get("ratio", 1.0), "life": self._minmax(m.get("lifetime")),
+                            "minDist": m.get("minVertexDistance", 0.2), "world": bool(m.get("worldSpace")),
+                            "die": bool(m.get("dieWithParticles", True)), "sizeW": bool(m.get("sizeAffectsWidth", True)),
+                            "inheritCol": bool(m.get("inheritParticleColor", True)),
+                            "col": self._mmgrad(m.get("colorOverLifetime")), "colTrail": self._mmgrad(m.get("colorOverTrail")),
+                            "width": self._minmax(m.get("widthOverTrail"))}
+        # 沒有模擬的模組：列出來，方便判斷畫面差異
+        for mk in ("ExternalForcesModule", "CollisionModule", "TriggerModule", "LightsModule",
+                   "LifetimeByEmitterSpeedModule", "CustomDataModule"):
+            if (t.get(mk) or {}).get("enabled"):
+                self.warn.append("%s：未模擬的粒子模組 %s" % (self.T(go_key).get("m_Name", "?"), mk))
         for ck in self.components(go_key):
             if self.typ(ck) == "ParticleSystemRenderer":
                 rt = self.T(ck)
                 r = self._renderer_common(ck)
+                mats = [self.ref(x, ck) for x in rt.get("m_Materials") or []]
+                if out.get("trail") and len(mats) > 1 and mats[1]:
+                    out["trail"]["mat"] = self._material(mats[1])
+                # 繪製模式 4（網格）用 Unity 內建的 Quad（10210）時，正面看就和看板一樣
+                quad = rt.get("m_RenderMode") == 4 and (rt.get("m_Mesh") or {}).get("m_PathID") == 10210
+                if rt.get("m_RenderMode", 0) not in (0, 1) and not quad:
+                    self.warn.append("%s：粒子的繪製模式 %d 以一般看板近似" % (self.T(go_key).get("m_Name", "?"), rt.get("m_RenderMode", 0)))
                 out["render"] = {"enabled": r["enabled"], "mat": r["mat"], "mode": rt.get("m_RenderMode", 0),
                                  "maxSize": rt.get("m_MaxParticleSize", 0.5), "lenScale": rt.get("m_LengthScale", 2),
                                  "velScale": rt.get("m_VelocityScale", 0), "order": r["order"]}
@@ -814,8 +877,34 @@ class TimelineExporter:
         return out
 
 
-# 由播放器重現的劇本 RawPrefab 特效（其他仍以 CSS 近似）
-RAW_PREFABS = ("effect_background8", "Storyparts_decemberspecial_pe")
+# 由播放器重現的劇本 RawPrefab 特效（劇本用到的全部 25 種）
+RAW_PREFABS = (
+    "effect_background8",
+    "Storyparts_decemberspecial_pe",
+    "Storyparts_wind_pe",
+    "effect_background6",
+    "Storyparts_main2_tokonatsu_snow_pe",
+    "Storyparts_seibu3_4_pe",
+    "StoryEffectSierra",
+    "effect_background3",
+    "effect_background16",
+    "Storyparts_main2_syokubutu_particle_pe",
+    "Storyparts_main2_syokubutu_flower_pe",
+    "Storyparts_yousei3_3_pe",
+    "Storyparts_thunder_pe",
+    "effect_background5",
+    "Storyparts_aprilfool9_1_pe",
+    "Storyparts_varies_4_1_pe",
+    "Storyparts_varies_4_2_pe",
+    "effect_background7",
+    "Storyparts_nyanko9_pe",
+    "effect_background13",
+    "Storyparts_aprilfool_4_2_pe",
+    "Storyparts_ereki3_particle_in_pe",
+    "Storyparts_aprilfool_4_1_pe",
+    "Storyparts_aprilfool_4_3_pe",
+    "effect_background11",
+)
 
 
 def export_prefab(gd, name, out_dir):

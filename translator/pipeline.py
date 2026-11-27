@@ -129,7 +129,7 @@ def speaker_key(sp):
 
 
 # ====================================================================== source text
-_SCRIPT_DEPS = [os.path.join(ROOT, "tools", f) for f in ("spritestudio_texts.json", "timeline_image_texts.json")]
+_SCRIPT_DEPS = [os.path.join(ROOT, "tools", f) for f in ("spritestudio_texts.json", "timeline_image_texts.json", "game_data.py")]
 
 
 def load_ja(story_id, game=None):
