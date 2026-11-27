@@ -16,6 +16,7 @@ import os
 import re
 import shutil
 import ssl
+import stat
 import tempfile
 import threading
 import time
@@ -85,6 +86,92 @@ def parse_message(msg):
 
 class UpdateError(Exception):
     pass
+
+
+def _retry(fn, *args, tries=8, wait=0.4):
+    """Windows：防毒軟體或索引服務剛好在讀檔時會短暫「存取被拒」，稍等再試；唯讀屬性也先清掉。"""
+    for k in range(tries):
+        try:
+            return fn(*args)
+        except PermissionError:
+            if k == tries - 1:
+                raise
+            for a in args:
+                try:
+                    if isinstance(a, str) and os.path.exists(a):
+                        os.chmod(a, stat.S_IWRITE | stat.S_IREAD)
+                except OSError:
+                    pass
+            time.sleep(wait)
+
+
+def swap_files(root, items):
+    """把一批檔案一起換上（items：[(相對路徑, 新內容 bytes 或 None＝刪除)]），全部成功或全部不動。
+    先寫好暫存檔，再把舊檔全部移開；任何一個移不開（例如檔案被其他程式開著）就全部復原並回報是哪個檔案。"""
+    plan = [(p, os.path.join(root, *p.split("/")), data) for p, data in items]
+    tmps, moved, placed = [], [], []
+    try:
+        for p, dst, data in plan:
+            if data is None:
+                continue
+            os.makedirs(os.path.dirname(dst), exist_ok=True)
+            tmp = dst + ".upd-tmp"
+            with open(tmp, "wb") as f:
+                f.write(data)
+            tmps.append(tmp)
+        for p, dst, data in plan:
+            if os.path.exists(dst):
+                try:
+                    _retry(os.replace, dst, dst + ".upd-old")
+                except PermissionError:
+                    raise UpdateError("無法更新「%s」：這個檔案正被其他程式使用（例如用 PDF 閱讀器或編輯器開著）。"
+                                      "請關閉它，再按一次更新。這次沒有更動任何檔案。" % p)
+                moved.append(dst)
+        for p, dst, data in plan:
+            if data is not None:
+                _retry(os.replace, dst + ".upd-tmp", dst)
+                placed.append(dst)
+    except BaseException:
+        for dst in placed:              # 復原：拿掉已換上的新檔，舊檔放回原位
+            try:
+                os.remove(dst)
+            except OSError:
+                pass
+        for dst in moved:
+            try:
+                _retry(os.replace, dst + ".upd-old", dst)
+            except OSError:
+                pass
+        for tmp in tmps:
+            try:
+                os.remove(tmp)
+            except OSError:
+                pass
+        raise
+    for dst in moved:                   # 舊檔：成功後才刪；刪不掉就留著，下次啟動再清
+        try:
+            _retry(os.remove, dst + ".upd-old", tries=3)
+        except OSError:
+            pass
+
+
+def clean_leftovers(root):
+    """清掉上次更新中斷留下的暫存檔（*.upd-tmp、*.upd-old）；舊檔還在而正式檔不見時放回原位。"""
+    for dirpath, dirnames, files in os.walk(root):
+        dirnames[:] = [d for d in dirnames if d not in (".git", "data", "output", "__pycache__", ".update")]
+        for fn in files:
+            path = os.path.join(dirpath, fn)
+            try:
+                if fn.endswith(".upd-tmp"):
+                    os.remove(path)
+                elif fn.endswith(".upd-old"):
+                    orig = path[:-len(".upd-old")]
+                    if os.path.exists(orig):
+                        os.remove(path)
+                    else:
+                        os.replace(path, orig)
+            except OSError:
+                pass
 
 
 def _ssl_context():
@@ -157,6 +244,10 @@ class Updater:
         self._hcache = {}
         self.state = self._load_state()
         self._init_version()
+        try:
+            clean_leftovers(root)       # 上次更新中斷（例如檔案被占用）留下的暫存檔
+        except OSError:
+            pass
 
     # ------------------------------------------------------------ 本機狀態
     def _load_state(self):
@@ -446,18 +537,13 @@ class Updater:
             os.makedirs(bdir, exist_ok=True)
             with open(os.path.join(bdir, "manifest.json"), "w", encoding="utf-8") as f:
                 json.dump(manifest, f, ensure_ascii=False)
-            for p, _ in downloads:
-                dst = os.path.join(self.root, *p.split("/"))
-                os.makedirs(os.path.dirname(dst), exist_ok=True)
-                tmp = dst + ".upd-tmp"
-                with open(tmp, "wb") as f:
-                    f.write(data[p])
-                os.replace(tmp, dst)
-            for p, _ in deletes:
-                try:
-                    os.remove(os.path.join(self.root, *p.split("/")))
-                except OSError:
-                    pass
+            # 全部換上或全部不動（檔案被其他程式開著時回報是哪個檔案）；沒換成就不留這份備份
+            try:
+                swap_files(self.root, [(p, data[p]) for p, _ in downloads]
+                           + [(p, None) for p, _ in deletes if os.path.exists(os.path.join(self.root, *p.split("/")))])
+            except BaseException:
+                shutil.rmtree(bdir, ignore_errors=True)
+                raise
             with self.lock:
                 st = self.state
                 st.setdefault("installed", {})[kind] = {"sha": head, "date": self._date_of(head)}
@@ -561,16 +647,14 @@ class Updater:
             if not bk:
                 raise UpdateError("沒有可以還原的備份")
             d, m = bk
+            items = []
             for p, existed in m["paths"].items():
-                dst = os.path.join(self.root, *p.split("/"))
                 if existed:
-                    os.makedirs(os.path.dirname(dst), exist_ok=True)
-                    shutil.copy2(os.path.join(d, "files", *p.split("/")), dst)
-                else:
-                    try:
-                        os.remove(dst)
-                    except OSError:
-                        pass
+                    with open(os.path.join(d, "files", *p.split("/")), "rb") as f:
+                        items.append((p, f.read()))
+                elif os.path.exists(os.path.join(self.root, *p.split("/"))):
+                    items.append((p, None))
+            swap_files(self.root, items)
             with self.lock:
                 self.state.setdefault("installed", {})[kind] = m.get("installed")
                 if not self.state.get("baseline"):
