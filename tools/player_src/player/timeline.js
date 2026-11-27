@@ -240,7 +240,7 @@ void main(){
     const aspect = S.iw && S.ih ? S.iw / S.ih : 4;
     const pad = Math.round(Math.min(tb[0], 1 - tb[2]) * aspect * H);
     const c = document.createElement("canvas"), x = c.getContext("2d");
-    const font = "bold " + fs + 'px "Huninn","RocknRoll One","PingFang TC","Hiragino Maru Gothic ProN",sans-serif';
+    const font = "bold " + fs + "px " + (getComputedStyle(document.documentElement).getPropertyValue("--font").trim() || '"RocknRoll One", "Huninn", sans-serif');   // 字型跟著設定
     x.font = font;
     const chars = Array.from(text), sp = style === "mind" || style === "glow" ? fs * 0.38 : fs * 0.02;
     const ws = chars.map((ch) => x.measureText(ch).width);

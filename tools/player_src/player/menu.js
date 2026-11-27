@@ -11,6 +11,10 @@
     set(k, v) { try { localStorage.setItem("merc_" + k, v); } catch (e) { /* ignore */ } },
   };
 
+  // 字型設定（選單的「設定」）：rocknroll＝與原版相同（預設），huninn＝以粉圓為主
+  const applyFont = (f) => document.documentElement.classList.toggle("f-huninn", f === "huninn");
+  applyFont(store.get("font", "rocknroll"));
+
   // ------------------------------------------------------------------ 版面縮放
   const frame = $("#frame");
   function fit() { frame.style.transform = "scale(" + Math.min(innerWidth / 1136, innerHeight / 640) + ")"; }
@@ -461,12 +465,14 @@
     $("#slang").value = lang;
     $("#pname").value = store.get("player_name", ""); $("#bgmv").value = store.get("bgm_vol", "0.6");
     $("#sev").value = store.get("se_vol", "0.8"); $("#tspd").value = store.get("text_speed", "28");
+    $("#sfont").value = store.get("font", "rocknroll");
     dlg.showModal();
   });
   dlg.addEventListener("close", () => {
     if ($("#pname").value.trim()) store.set("player_name", $("#pname").value.trim());
     store.set("bgm_vol", $("#bgmv").value); store.set("se_vol", $("#sev").value); store.set("text_speed", $("#tspd").value);
     lang = $("#slang").value; store.set("lang", lang);
+    store.set("font", $("#sfont").value); applyFont($("#sfont").value);
     render();
   });
 

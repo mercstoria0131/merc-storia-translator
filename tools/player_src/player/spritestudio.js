@@ -29,8 +29,9 @@
     return loading[name];
   }
 
-  const FONT = '"Huninn", "RocknRoll One", "PingFang TC", sans-serif';
-  const fontOf = (t) => (t.font ? t.font + ", " : "") + FONT;
+  // 字型跟著設定（CSS 變數 --font）
+  const FONT = () => getComputedStyle(document.documentElement).getPropertyValue("--font").trim() || '"RocknRoll One", "Huninn", sans-serif';
+  const fontOf = (t) => (t.font ? t.font + ", " : "") + FONT();
   const weightOf = (t) => (t.weight ? t.weight + " " : "");
 
   function cellImage(d, cl) {
@@ -172,10 +173,12 @@
       const keepFrame = prev && !opts.toEnd && prev.d.name === info.name && !info.fr ? prev.f : 0;
       const tok = ++this.token;
       let d;
-      try { d = await load(info.name, opts.base); } catch (e) { console.warn("SpriteStudio 特效載入失敗：", info.name, e); this.stop(); return []; }
+      // 特效載入失敗或找不到動畫：不要讓故事一直等它
+      const giveUp = () => { this.stop(); if (opts.on && opts.on.enableTap) opts.on.enableTap(); return []; };
+      try { d = await load(info.name, opts.base); } catch (e) { console.warn("SpriteStudio 特效載入失敗：", info.name, e); return giveUp(); }
       if (tok !== this.token) return [];
       const a = d.anims[info.anim];
-      if (!a) { console.warn("找不到 SpriteStudio 動畫：", info.name, info.anim); this.stop(); return []; }
+      if (!a) { console.warn("找不到 SpriteStudio 動畫：", info.name, info.anim); return giveUp(); }
       this.cur = { d, a, info, toEnd: !!opts.toEnd, cells: [], tint: new Map(), on: opts.on || {},
                    f: Math.min(keepFrame, a.n - 1), loops: 0, done: false, skip: false, touch: null, jumps: {} };
       if (opts.on && opts.on.touch) opts.on.touch(null);
@@ -215,7 +218,8 @@
         let f = c.f + 1;
         if (f >= c.a.n) {
           const times = c.info.n | 0;
-          if (times > 0 && ++c.loops >= times) { c.done = true; break; }
+          // 播完（停止）也會解除故事的等待，和 enable_tap_for_story 一樣
+          if (times > 0 && ++c.loops >= times) { c.done = true; c.enabled = true; if (c.on.enableTap) c.on.enableTap(); break; }
           f = 0;
         }
         c.f = f;
@@ -270,7 +274,7 @@
       const name = (s) => s.replace(/<name>/g, playerName || "");
       const want = c.d.cells.map((cl) => cl.txt && lang !== "ja" && tr[cl.txt.text] ? name(tr[cl.txt.text]) : null);
       if (want.some(Boolean) && document.fonts && document.fonts.load) {
-        const fams = new Set(['30px "Huninn"']);
+        const fams = new Set(['30px "RocknRoll One"', '30px "Huninn"']);
         c.d.cells.forEach((cl, i) => { if (want[i] && cl.txt.font) fams.add(weightOf(cl.txt) + "30px " + cl.txt.font.split(",")[0].trim()); });
         const s = want.filter(Boolean).join("");
         try { await Promise.all([...fams].map((f) => document.fonts.load(f, s))); } catch (e) { /* 字型載入失敗就用後備字型 */ }

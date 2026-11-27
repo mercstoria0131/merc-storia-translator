@@ -1,7 +1,11 @@
 /* メルクストーリア 故事播放器：版面數值取自 StoryRenderTextureWorkspace.prefab（1136x640 座標系） */
 :root { --ink: #46382f; }
 html, body { margin: 0; height: 100%; background: #000; overflow: hidden; }
-body { font-family: "Huninn", "RocknRoll One", "PingFang TC", "Hiragino Maru Gothic ProN", sans-serif; -webkit-user-select: none; user-select: none; }
+/* 字型：預設與原版相同（RocknRoll One），它沒有收錄的繁體字（嗯、夠、啥…）由粉圓（Huninn）補上；
+   選單的「設定」可改成以粉圓為主（html 加上 f-huninn） */
+:root { --font: "RocknRoll One", "Huninn", "PingFang TC", "Hiragino Maru Gothic ProN", sans-serif; }
+:root.f-huninn { --font: "Huninn", "RocknRoll One", "PingFang TC", "Hiragino Maru Gothic ProN", sans-serif; }
+body { font-family: var(--font); -webkit-user-select: none; user-select: none; }
 #viewport { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center; }
 #stage { position: relative; width: 1136px; height: 640px; overflow: hidden; background: #000; transform-origin: center center; flex: none; }
 #stage * { box-sizing: border-box; }

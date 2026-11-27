@@ -2,7 +2,10 @@
    版面與遊戲畫面相同（1136×640 座標系），圖片在使用時由自己的遊戲檔產生（assets/menu）。 */
 :root { --ink: #46382f; --red: #c30101; }
 html, body { margin: 0; height: 100%; background: #000; overflow: hidden; }
-body { font-family: "Huninn", "RocknRoll One", "PingFang TC", "Hiragino Maru Gothic ProN", sans-serif; -webkit-user-select: none; user-select: none; }
+/* 字型：預設與原版相同（RocknRoll One），它沒有收錄的繁體字由粉圓（Huninn）補上；「設定」可改成以粉圓為主 */
+:root { --font: "RocknRoll One", "Huninn", "PingFang TC", "Hiragino Maru Gothic ProN", sans-serif; }
+:root.f-huninn { --font: "Huninn", "RocknRoll One", "PingFang TC", "Hiragino Maru Gothic ProN", sans-serif; }
+body { font-family: var(--font); -webkit-user-select: none; user-select: none; }
 body.ja { font-family: "RocknRoll One", "Huninn", "Hiragino Maru Gothic ProN", sans-serif; }
 #viewport { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center; }
 /* 視窗比 16:9 寬時，兩側露出紅色布幕（frame_wide1） */

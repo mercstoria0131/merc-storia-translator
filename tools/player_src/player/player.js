@@ -10,6 +10,10 @@
     set(k, v) { try { localStorage.setItem("merc_" + k, v); } catch (e) { /* ignore */ } },
   };
 
+  // 字型設定（選單的「設定」）：rocknroll＝與原版相同（預設），huninn＝以粉圓為主
+  const applyFont = (f) => document.documentElement.classList.toggle("f-huninn", f === "huninn");
+  applyFont(store.get("font", "rocknroll"));
+
   // ------------------------------------------------------------------ 版面縮放
   const stage = $("#stage");
   function fit() {
