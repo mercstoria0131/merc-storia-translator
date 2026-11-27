@@ -452,7 +452,8 @@
       for (const anim of ["scene1", "scene2", "scene3", "scene4"]) {
         if (!alive) return;
         // 這個動畫的座標已經是畫面像素（背景 550×320 放大 2.1 倍），不像故事特效要再乘 2
-        await pl.play({ name: "prologue", anim, n: 1, sc: [0.5, 0.5] }, { base, tr, lang });
+        // fr：每一段都從第 0 格開始（同一個動畫檔換動畫時，播放器預設沿用上一段的格數）
+        await pl.play({ name: "prologue", anim, n: 1, sc: [0.5, 0.5], fr: true }, { base, tr, lang });
         while (alive && pl.remaining() > 0) await sleep(100);
       }
     } catch (e) { toast("序章動畫載入失敗"); }
