@@ -89,6 +89,18 @@ for _i, _name in enumerate(["固有1", "固有2", "固有3", "固有4"]):
     FACE_SLOTS[_name] = (153 * _i, 790)
 
 
+MOVIE_TEXTS_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "movie_texts.json")
+
+
+def movie_texts():
+    """movie_texts.json：影片名稱 → 台詞列表 [{t: [開始, 結束], kind: box|bubble, name, text, ...}]。"""
+    try:
+        with open(MOVIE_TEXTS_PATH, encoding="utf-8") as f:
+            return {k: v for k, v in json.load(f).items() if not k.startswith("_")}
+    except FileNotFoundError:
+        return {}
+
+
 class GameData:
     def __init__(self, game_dir=None):
         self.game_dir = game_dir or DEFAULT_GAME_DIR
@@ -409,6 +421,15 @@ class GameData:
                     "key": a.get("spriteStudioName") or n, "z": ((a.get("position") or []) + [0, 0, 0])[2],
                     "force": bool(a.get("forcePlay")), "reset": bool(a.get("frameReset")),
                     "wait": bool(sc.get("waitTarget")) and sc.get("waitTarget") in (a.get("spriteStudioName"), n)})
+        # 影片裡的日文台詞（tools/movie_texts.json，依影片畫面抄錄）：附在播放影片的場景，譯文索引接在 ssfx 之後
+        mt = movie_texts()
+        seen = set()
+        for sc in d["scenes"]:
+            name = (sc.get("effectParam") or {}).get("movieAssetName") if sc.get("effect") == "Movie" else None
+            if name in mt and name not in seen:
+                seen.add(name)
+                sc["mv"] = {"name": name, "texts": [c["text"] for c in mt[name]],
+                            "names": [c.get("name") or "" for c in mt[name]]}
         return d
 
     # ------------------------------------------------------------ assets

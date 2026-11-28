@@ -651,6 +651,73 @@
   }
   function retrigger(el, cls) { el.classList.remove(cls); void el.offsetWidth; el.classList.add(cls); }
 
+
+  // 影片字幕（s.mv）：對話框台詞（box）蓋在影片原本的字上，泡泡台詞（bubble）顯示在畫面底部「名字：台詞」。
+  // 日文模式不顯示；雙語模式在中文下面附上日文。回傳停止函式
+  function movieSubs(v, cues) {
+    const box = $("#msub");
+    box.innerHTML = "";
+    if (lang === "ja" || !cues.some((c) => c.zh)) return () => {};
+    box.classList.add("on");
+    let key = "", raf = 0;
+    const px = (r) => "left:" + r[0] + "px;top:" + r[1] + "px;width:" + r[2] + "px;height:" + r[3] + "px;";
+    const nm = (t) => esc((t || "").replace(/<name>/g, playerName()));
+    // 用 requestVideoFrameCallback 取得「這一格畫面」的時間，覆蓋層和畫面同一格換上去；
+    // 用 currentTime 會差一兩格，換句的瞬間會閃出原本的日文
+    const vfc = !!v.requestVideoFrameCallback;
+    const next = () => { raf = vfc ? v.requestVideoFrameCallback(tick) : requestAnimationFrame(tick); };
+    const tick = (now, meta) => {
+      const t = meta && meta.mediaTime != null ? meta.mediaTime : v.currentTime;
+      const on = cues.filter((c) => c.zh && t >= c.t[0] && t < c.t[1]);
+      const k = on.map((c) => cues.indexOf(c)).join(",");
+      if (k !== key) {
+        key = k;
+        box.innerHTML = "";
+        const subs = [];      // 同時有好幾個泡泡時，底部字幕依序疊在一起
+        for (const c of on) {
+          const ja = lang === "both" ? '<span class="ja">' + nm(c.ja.replace(/\n/g, " ")) + "</span>" : "";
+          if ((c.kind === "box" || c.kind === "caption") && c.rect) {
+            const d = document.createElement("div");
+            // center：對話框裡置中的大字；caption：暗畫面上發光的字
+            d.className = "cover" + (c.center ? " center" : "") + (c.kind === "caption" ? " caption" : "");
+            if (c.kind === "caption") d.style.setProperty("--bg", c.bg);
+            // 雙語模式多一行日文，往下多蓋 22 px（對話框底下還有空間）
+            const r = lang === "both" ? [c.rect[0], c.rect[1], c.rect[2], c.rect[3] + 22] : c.rect;
+            const lh = c.lh || Math.round(c.fs * 1.3);
+            d.style.cssText += px(r) + "background:" + c.bg + ";font-size:" + c.fs + "px;line-height:" + lh + "px;";
+            d.innerHTML = nm(c.zh) + ja;
+            box.appendChild(d);
+            // 譯文放不下時縮小字級（覆蓋範圍是原本日文的大小）
+            for (let fs = c.fs; fs > 14 && (d.scrollHeight > d.clientHeight + 1 || d.scrollWidth > d.clientWidth + 1); fs--) {
+              d.style.fontSize = fs - 1 + "px"; d.style.lineHeight = Math.round((fs - 1) * lh / c.fs) + "px";
+            }
+            if (c.nrect && c.n_zh) {
+              const p = document.createElement("div");
+              p.className = "plate";
+              p.style.cssText = px(c.nrect) + "background:" + c.nbg + ";";
+              p.innerHTML = nm(c.n_zh);
+              box.appendChild(p);
+            }
+          } else {
+            // 泡泡裡的換行是配合泡泡寬度，字幕接成一行
+            subs.push('<div class="line">' + (c.n_zh ? nm(c.n_zh) + "：" : "") + nm(c.zh.replace(/\n/g, "")) + ja + "</div>");
+          }
+        }
+        if (subs.length) {
+          const d = document.createElement("div");
+          d.className = "sub";
+          d.innerHTML = subs.join("");
+          box.appendChild(d);
+        }
+      }
+      next();
+    };
+    next();
+    return () => {
+      if (vfc) v.cancelVideoFrameCallback(raf); else cancelAnimationFrame(raf);
+      box.innerHTML = ""; box.classList.remove("on");
+    };
+  }
   async function playEffect(s, render) {
     const ep = s.ep || {};
     switch (s.fx) {
@@ -706,6 +773,7 @@
         if (!name) { playBgm(s.bgm); render(); return; }
         v.src = "assets/movie/" + name; v.style.display = "block";
         stopBgm(0.5);
+        const stopSubs = movieSubs(v, s.mv || []);
         // 原版：播放中點畫面會暫停並詢問「この動画をスキップしますか？」
         const ask = $("#mskip");
         await new Promise((res) => {
@@ -719,6 +787,7 @@
           ask.querySelector(".no").onclick = (e) => { e.stopPropagation(); ask.classList.remove("on"); v.play().catch(res); };
           v.play().catch(res);
         });
+        stopSubs();
         v.pause(); v.removeAttribute("src"); v.load(); v.style.display = "none";
         playBgm(s.bgm);
         render(); return;

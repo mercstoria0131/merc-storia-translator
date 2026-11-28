@@ -129,7 +129,7 @@ def speaker_key(sp):
 
 
 # ====================================================================== source text
-_SCRIPT_DEPS = [os.path.join(ROOT, "tools", f) for f in ("spritestudio_texts.json", "timeline_image_texts.json", "game_data.py")]
+_SCRIPT_DEPS = [os.path.join(ROOT, "tools", f) for f in ("spritestudio_texts.json", "timeline_image_texts.json", "movie_texts.json", "game_data.py")]
 
 
 def load_ja(story_id, game=None):
@@ -158,7 +158,7 @@ def timeline_line_index(scene, n):
 def story_lines(ja):
     """[(sceneIndex, 顯示名字[], text)]，只取有文字的場景。名字用遊戲名字牌上的 displayName，不是角色 key。
     場景裡的 Timeline 演出台詞（沒有名字牌）接在該場景後面，索引為 timeline_line_index(場景, 序號)；
-    SpriteStudio 特效裡畫成圖片的台詞（ssfx）接在 Timeline 台詞之後，序號連續。"""
+    SpriteStudio 特效裡畫成圖片的台詞（ssfx）接在 Timeline 台詞之後，影片裡的台詞（mv）再接在後面，序號連續。"""
     out = []
     for i, s in enumerate(ja["scenes"]):
         t = s.get("text") or ""
@@ -169,6 +169,12 @@ def story_lines(ja):
             for txt in tl.get("texts") or []:
                 out.append((timeline_line_index(i, n), [], txt))
                 n += 1
+        # 影片裡的台詞（mv）接在最後；附上說話者，翻譯時才知道是誰說的
+        mv = s.get("mv") or {}
+        for k, txt in enumerate(mv.get("texts") or []):
+            sp = (mv.get("names") or [])[k] if k < len(mv.get("names") or []) else ""
+            out.append((timeline_line_index(i, n), [sp] if sp else [], txt))
+            n += 1
     return out
 
 

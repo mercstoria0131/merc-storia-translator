@@ -268,6 +268,8 @@ class Builder:
         need_tl, need_raw, need_ct = set(), set(), set()
         tl_tr = {}       # 演出名稱 → 全部譯文（跨場景共用）
         need_ss, ss_tr = set(), {}   # SpriteStudio 特效名稱；特效名稱 → 圖上台詞的譯文
+        from game_data import movie_texts
+        movie_cues = movie_texts()   # 影片名稱 → 台詞（時間、位置）
         scenes = []
         for i, s in enumerate(ja["scenes"]):
             bg = self.g.background_key(s["background"], s["timezone"])
@@ -432,6 +434,21 @@ class Builder:
                     except (KeyError, OSError):
                         pass
                 sc["ss"] = lst
+            # 影片裡的台詞（tools/movie_texts.json）：時間、位置＋譯文；譯文索引接在 ssfx 之後
+            if s.get("mv"):
+                cues = []
+                for c in movie_cues.get(s["mv"]["name"]) or []:
+                    z = zh_lines.get(str(10000 * (i + 1) + n))
+                    n += 1
+                    cue = {k: c[k] for k in ("t", "kind", "center", "rect", "bg", "fs", "lh", "nrect", "nbg") if k in c}
+                    cue["ja"] = c["text"]
+                    if z and z.get("text"):
+                        cue["zh"] = z["text"]
+                    if c.get("name"):
+                        cue["n"] = c["name"]
+                        cue["n_zh"] = glossary_names.get(c["name"], c["name"])
+                    cues.append(cue)
+                sc["mv"] = cues
             scenes.append(sc)
         if self.media == "files":
             for b in need_bg:

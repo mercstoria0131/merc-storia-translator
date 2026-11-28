@@ -109,6 +109,19 @@ button { font: inherit; padding: 0; border: 0; background: none; cursor: pointer
 #wipe div { position: absolute; left: 0; width: 1600px; height: 162px; background: #000; }
 #wipe div:nth-child(1) { top: -1px; } #wipe div:nth-child(2) { top: 160px; } #wipe div:nth-child(3) { top: 320px; } #wipe div:nth-child(4) { top: 480px; }
 #movie { position: absolute; inset: 0; width: 100%; height: 100%; background: #000; display: none; }
+/* 影片字幕：對話框台詞蓋在原本的字上，泡泡台詞顯示在畫面底部 */
+#msub { position: absolute; inset: 0; pointer-events: none; display: none; }
+#msub.on { display: block; }
+#msub .cover { position: absolute; color: var(--ink); white-space: pre-wrap; word-break: break-all; letter-spacing: -.5px; overflow: hidden; }
+#msub .cover.center, #msub .cover.caption { display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; }
+#msub .cover.caption { color: #fff; box-shadow: 0 0 14px 10px var(--bg); text-shadow: 0 0 6px #8fd3ff, 0 0 12px #4aa8ff; letter-spacing: 3px; }
+#msub .cover.caption .ja { color: #cfe8ff; }
+#msub .cover .ja { display: block; margin-top: 2px; font-size: 15px; line-height: 19px; color: #7d6b5c; }
+#msub .plate { position: absolute; display: flex; align-items: center; justify-content: center; color: #fff; font-size: 22px; white-space: nowrap; }
+#msub .sub { position: absolute; left: 60px; right: 60px; bottom: 26px; text-align: center; color: #fff; font-size: 26px; line-height: 1.4;
+  white-space: pre-wrap; paint-order: stroke fill; -webkit-text-stroke: 4px rgba(40,24,12,.9); text-shadow: 0 2px 6px rgba(0,0,0,.6); }
+#msub .sub .line + .line { margin-top: 6px; }
+#msub .sub .ja { display: block; font-size: 17px; margin-top: 4px; color: rgba(255,255,255,.92); -webkit-text-stroke-width: 2.5px; }
 
 #title { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; background: rgba(0,0,0,.72); color: #fff; cursor: pointer; z-index: 20; }
 #title .chap { font-size: 22px; color: #e8d3a0; letter-spacing: 2px; }
