@@ -305,19 +305,21 @@
     const face = node.querySelector(".face");
     const slotPos = L.slots[c.expr];
     const src = c.ftex || c.tex;
+    // facePosition 是圖集座標（從 L.fo 算起）；換成身體框裡的位置
+    const fo = L.fo || L.body;
+    const tx = fo[0] + c.fp[0], ty = fo[1] + c.fp[1];
+    face.style.left = (tx - L.body[0]) + "px"; face.style.top = (ty - L.body[1]) + "px";
     if (!slotPos) {                       // 通常：使用身體本來的臉（或另一張臉圖的通常臉）
       if (c.ftex) {
         face.style.display = "block";
         face.style.backgroundImage = "url(" + texUrl(c.ftex) + ")";
-        face.style.backgroundPosition = (-(L.body[0] + c.fp[0])) + "px " + (-(L.body[1] + c.fp[1])) + "px";
-        face.style.left = c.fp[0] + "px"; face.style.top = c.fp[1] + "px";
+        face.style.backgroundPosition = (-tx) + "px " + (-ty) + "px";
       } else face.style.display = "none";
       return;
     }
     face.style.display = "block";
     face.style.backgroundImage = "url(" + texUrl(src) + ")";
     face.style.backgroundPosition = (-slotPos[0]) + "px " + (-slotPos[1]) + "px";
-    face.style.left = c.fp[0] + "px"; face.style.top = c.fp[1] + "px";
   }
 
   function renderChars(s, animate) {

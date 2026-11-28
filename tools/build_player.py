@@ -46,6 +46,11 @@ for i, e in enumerate(["固有1", "固有2", "固有3", "固有4"]):
     ACTRESS_LAYOUT["Navi"]["slots"][e] = [2 + 203 * (i % 2), 618 + 203 * (i // 2)]
 # Scout：整張 Unit/LargeNoStage 圖當身體（匯出時已縮成 700×788），沒有表情格
 ACTRESS_LAYOUT["Scout"] = {"body": [0, 0, 700, 788], "face": 150, "slots": {}}
+# 表情臉疊上去的位置：劇本的 facePosition 是從圖集的哪一點算起（逐張比對表情格與身體的臉得到）。
+# Default 從圖集左上角 (0,0) 算起，比身體框 (2,2) 少 2 px；Navi 從身體框算起
+ACTRESS_LAYOUT["Default"]["fo"] = [0, 0]
+ACTRESS_LAYOUT["Navi"]["fo"] = [2, 2]
+ACTRESS_LAYOUT["Scout"]["fo"] = [0, 0]
 
 
 # 活動故事的分類（數值＝章節的 eventStoryFilter，順序與遊戲的下拉清單相同）
