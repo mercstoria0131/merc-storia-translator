@@ -139,5 +139,7 @@ dialog label { display: block; margin: 10px 0; }
 dialog input[type=text], dialog select { font: inherit; padding: 4px 8px; }
 dialog input[type=text] { width: 12em; }
 dialog button { border: 2px solid #c9a46a; border-radius: 12px; padding: 4px 16px; background: #fff9e6; }
+/* 點擊水波紋：蓋在所有介面之上，不攔截點擊（加算畫布由 spritestudio.js 複製同樣的 class） */
+canvas.ripple { position: absolute; left: 0; top: 0; width: 1136px; height: 640px; pointer-events: none; z-index: 60; }
 #toast { position: absolute; left: 50%; bottom: 84px; transform: translateX(-50%); padding: 8px 18px; border-radius: 18px; background: rgba(0, 0, 0, .78); color: #fff; font-size: 18px; white-space: nowrap; opacity: 0; transition: opacity .25s; pointer-events: none; z-index: 20; }
 #toast.on { opacity: 1; }

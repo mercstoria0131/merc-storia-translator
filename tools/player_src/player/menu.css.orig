@@ -1,0 +1,143 @@
+/* メルクストーリア 故事選單：重現遊戲的「ストーリー」畫面。
+   版面與遊戲畫面相同（1136×640 座標系），圖片在使用時由自己的遊戲檔產生（assets/menu）。 */
+:root { --ink: #46382f; --red: #c30101; }
+html, body { margin: 0; height: 100%; background: #000; overflow: hidden; }
+/* 字型：預設與原版相同（RocknRoll One），它沒有收錄的繁體字由粉圓（Huninn）補上；「設定」可改成以粉圓為主 */
+:root { --font: "RocknRoll One", "Huninn", "PingFang TC", "Hiragino Maru Gothic ProN", sans-serif; }
+:root.f-huninn { --font: "Huninn", "RocknRoll One", "PingFang TC", "Hiragino Maru Gothic ProN", sans-serif; }
+body { font-family: var(--font); -webkit-user-select: none; user-select: none; }
+body.ja { font-family: "RocknRoll One", "Huninn", "Hiragino Maru Gothic ProN", sans-serif; }
+#viewport { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center; }
+/* 視窗比 16:9 寬時，兩側露出紅色布幕（frame_wide1） */
+#frame { position: relative; width: 1136px; height: 640px; flex: none; transform-origin: center center; }
+#frame::before, #frame::after { content: ""; position: absolute; top: 0; width: 185px; height: 640px; background: url(../assets/menu/frame_wide1.png) no-repeat; }
+#frame::before { right: 100%; }
+#frame::after { left: 100%; transform: scaleX(-1); }
+#stage { position: absolute; inset: 0; overflow: hidden; background: #2b1c10 url(../assets/menu/bg-basic_fs_128.png) center / 1136px 640px no-repeat; color: var(--ink); }
+#stage * { box-sizing: border-box; }
+button { font: inherit; color: inherit; padding: 0; border: 0; background: none; cursor: pointer; }
+
+/* 九宮格圖：border-image 寫在 assets/menu/sprites.css（.s9-<圖名>::before），由伺服器產生 */
+[class*="s9-"] { isolation: isolate; }
+[class*="s9-"]::before { content: ""; position: absolute; inset: 0; z-index: -1; border-style: solid; pointer-events: none; }
+
+/* 文字描邊（白邊／咖啡色邊） */
+.ow { text-shadow: 0 0 2px #fff, 1px 1px 0 #fff, -1px 1px 0 #fff, 1px -1px 0 #fff, -1px -1px 0 #fff, 0 2px 0 #fff, 0 -2px 0 #fff, 2px 0 0 #fff, -2px 0 0 #fff; }
+.ob { color: #fff; text-shadow: 0 0 2px #3a2516, 1px 1px 0 #3a2516, -1px 1px 0 #3a2516, 1px -1px 0 #3a2516, -1px -1px 0 #3a2516, 0 2px 0 #3a2516, 0 -2px 0 #3a2516, 2px 0 0 #3a2516, -2px 0 0 #3a2516; }
+.fit { display: inline-block; white-space: nowrap; transform-origin: left center; }
+.fit.c { transform-origin: center center; }
+.fit.r { transform-origin: right center; }
+
+/* ---------------------------------------------------------------- 右側分頁（232×640，按鈕 122×87，間距 88） */
+#side { position: absolute; left: 908px; top: 0; width: 232px; height: 640px; background: url(../assets/menu/bg-controller.png) no-repeat; }
+#side button { position: absolute; left: 24px; width: 122px; height: 87px; background: url(../assets/menu/btn-controler_basic.png) no-repeat; font-size: 20px; line-height: 26px; white-space: pre-line; padding-bottom: 4px; }
+body.ja #side button { font-size: 16px; line-height: 22px; }
+#side button.on { background-image: url(../assets/menu/btn-controler_selected.png); }
+#side button:active { filter: brightness(.88); }
+
+/* ---------------------------------------------------------------- 上方（高 70） */
+#header { position: absolute; left: 0; top: 0; width: 1136px; height: 70px; }
+#header > * { position: absolute; top: 10px; height: 48px; }
+.sbtn { display: flex; align-items: center; justify-content: center; font-size: 20px; padding-bottom: 3px; }
+.sbtn:active { padding-top: 3px; padding-bottom: 0; }
+#btnBack { left: 10px; width: 80px; }
+#btnPrologue { left: 193px; width: 140px; }
+#btnSelect { left: 338px; width: 220px; padding-right: 30px; font-size: 22px; }
+#btnSort { left: 354px; top: 10.5px; width: 94px; background: url(../assets/menu/btn-sort.png) no-repeat; }
+#btnFilter { left: 448px; top: 10.5px; width: 94px; background: url(../assets/menu/btn-filter_off.png) no-repeat; }
+#btnFilter.on { background-image: url(../assets/menu/btn-filter_on.png); }
+#btnSort:active, #btnFilter:active { filter: brightness(.88); }
+#title { left: 836px; width: 290px; }
+#title .sub { position: absolute; left: 30px; top: 0; height: 48px; line-height: 44px; font: 20px/44px "RocknRoll One", sans-serif; color: rgba(255, 248, 215, .75); }
+#title .main { position: absolute; right: 16px; top: 0; height: 48px; line-height: 44px; font-size: 26px; white-space: nowrap; }
+[hidden] { display: none !important; }
+
+/* ---------------------------------------------------------------- 清單（寬 730、y 75～550；項目 700×92、間距 15） */
+.vlist { position: absolute; left: 143px; top: 75px; width: 730px; height: 475px; }
+.vlist .vp { position: absolute; inset: 0; overflow-y: auto; overflow-x: hidden; scrollbar-width: none; -webkit-mask-image: linear-gradient(#000, #000 calc(100% - 14px), transparent); mask-image: linear-gradient(#000, #000 calc(100% - 14px), transparent); }
+.vlist .vp::-webkit-scrollbar { display: none; }
+.vlist .inner { padding: 15px 15px 20px; display: flex; flex-direction: column; gap: 15px; }
+.vbar { position: absolute; left: calc(100% + 12.5px); top: 20px; bottom: 20px; width: 10px; }
+.vbar i { position: absolute; left: -4px; width: 18px; min-height: 40px; cursor: grab; }
+.vbar.off { display: none; }
+.item { position: relative; flex: none; width: 700px; height: 92px; display: block; text-align: left; font-size: 28px; }
+.item.dim { opacity: .55; }
+.item .lab { position: absolute; left: 15px; top: 5px; width: 670px; font-size: 18px; line-height: 22px; color: var(--red); white-space: nowrap; overflow: hidden; }
+.item .nm { position: absolute; left: 20px; right: 20px; top: 0; height: 86px; display: flex; align-items: center; justify-content: center; }
+.item.haslab .nm { top: 8px; height: 80px; }
+.item .sub { position: absolute; left: 40px; top: 0; width: 140px; height: 86px; display: flex; align-items: center; white-space: nowrap; }
+.item .ttl { position: absolute; left: 165px; top: 0; width: 480px; height: 86px; display: flex; align-items: center; }
+.item:active .lab, .item:active .nm, .item:active .sub, .item:active .ttl { transform: translateY(3px); }
+.bar { position: relative; flex: none; width: 700px; height: 34px; display: flex; align-items: center; justify-content: center; font-size: 20px; }
+.thumb { flex: none; width: 380px; height: 380px; margin: 0 auto; background: center / cover no-repeat; }
+.empty { width: 700px; padding: 80px 0; text-align: center; font-size: 22px; color: #fff3d6; text-shadow: 0 1px 3px #000; }
+
+/* ---------------------------------------------------------------- 角色清單（764×360；一頁 6×2，卡片 104×148） */
+#units { position: absolute; left: 126px; top: 112.5px; width: 764px; height: 360px; }
+#units .vp { position: absolute; inset: 0; overflow: hidden; touch-action: pan-y; }
+#units .track { position: absolute; left: 0; top: 0; height: 360px; will-change: transform; }
+#units .track.anim { transition: transform .28s ease-out; }
+#units .page { position: absolute; top: 22px; width: 724px; height: 316px; }
+.card { position: absolute; width: 104px; height: 148px; background-repeat: no-repeat; }
+.card:active { filter: brightness(.85); }
+.card .stars { position: absolute; right: 1px; bottom: 23px; height: 21px; display: flex; }
+.card .stars i { width: 21px; height: 21px; margin-left: -6.5px; background: url(../assets/menu/star.png) center / 21px 21px no-repeat; }
+.card .nm { position: absolute; left: 8px; right: 8px; bottom: 5px; height: 20px; line-height: 20px; font-size: 12px; text-align: right; color: #fff; white-space: nowrap; text-shadow: 0 0 2px #000, 1px 1px 0 #000, -1px 1px 0 #000, 1px -1px 0 #000, -1px -1px 0 #000; }
+.card .nm .fit { transform-origin: right center; }
+#units .hbar { position: absolute; left: 0; right: 0; top: 375px; height: 10px; }
+#units .hbar i { position: absolute; top: -4px; height: 18px; min-width: 20px; cursor: grab; }
+#units .arrow { position: absolute; top: 150px; width: 60px; height: 60px; background: url(../assets/menu/arrow.png) center no-repeat; animation: bob .7s ease-in-out infinite alternate; }
+#unitPrev { left: -37.5px; --flip: -1; }
+#unitNext { right: -37.5px; --flip: 1; }
+@keyframes bob { from { transform: scaleX(var(--flip)) translateX(-3px); } to { transform: scaleX(var(--flip)) translateX(4px); } }
+#units .none { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; font-size: 22px; color: #fff3d6; text-shadow: 0 1px 3px #000; }
+
+/* ---------------------------------------------------------------- 視窗 */
+.modal { position: absolute; inset: 0; z-index: 10; }
+.modal .shade { position: absolute; inset: 0; background: rgba(0, 0, 0, .8); }
+.modal .win { position: absolute; animation: pop .16s ease-out; }
+@keyframes pop { from { transform: scale(.92); opacity: 0; } to { transform: none; opacity: 1; } }
+.win .mbar { position: absolute; left: 20px; right: 20px; top: 20px; height: 34px; display: flex; align-items: center; justify-content: center; font-size: 20px; }
+.win .close { position: absolute; right: -20px; top: -20px; width: 48px; height: 48px; background: url(../assets/menu/btn-close_1.png) no-repeat; }
+.win .close:active { filter: brightness(.85); }
+/* 選擇清單（700×500；項目 580×90） */
+.sel .win { left: 218px; top: 70px; width: 700px; height: 500px; }
+.sel .box { position: absolute; left: 40px; top: 70px; width: 620px; height: 400px; }
+.sel .box .vp { position: absolute; inset: 3px 0; overflow-y: auto; scrollbar-width: none; }
+.sel .box .vp::-webkit-scrollbar { display: none; }
+.sel .box .inner { padding: 12px 20px 15px; display: flex; flex-direction: column; gap: 15px; }
+.sel .opt { position: relative; flex: none; width: 580px; height: 90px; font-size: 28px; display: flex; align-items: center; justify-content: center; padding-bottom: 4px; }
+.sel .opt.on::before { filter: sepia(1) saturate(4.2) hue-rotate(12deg) brightness(1.04); }
+.sel .opt:active { filter: brightness(.9); }
+.sel .vbar { top: 5px; bottom: 5px; }
+/* 過濾視窗（900×610） */
+.flt .win { left: 118px; top: 20px; width: 900px; height: 610px; }
+.flt .rows { position: absolute; left: 30px; top: 65px; width: 842px; height: 460px; }
+.flt .row { position: absolute; }
+.flt .row .lb { position: absolute; left: 8px; width: 80px; height: 50px; display: flex; align-items: center; justify-content: center; font-size: 24px; white-space: nowrap; }
+.flt .ic { position: absolute; width: 64px; height: 64px; background: center / 64px 64px no-repeat; filter: grayscale(1) brightness(.78); }
+.flt .ic.on { filter: none; }
+.flt .ic:active { transform: scale(.94); }
+.flt .big { position: absolute; bottom: 10px; width: 156px; height: 76px; display: flex; align-items: center; justify-content: center; font-size: 24px; padding-bottom: 5px; }
+.flt .big:active { padding-top: 4px; padding-bottom: 0; }
+.flt .reset { left: 30px; }
+.flt .apply { left: 372px; }
+.flt .count { position: absolute; right: 25px; bottom: 10px; width: 300px; height: 76px; display: flex; align-items: center; justify-content: flex-end; font-size: 20px; }
+/* 載入漫畫（卷軸 900×640；漫畫以原圖尺寸置中，圖有 720×520／720×390／680×430／640×370 幾種） */
+.comic .scroll { position: absolute; left: 118px; top: 0; width: 900px; height: 640px; }
+.comic img { position: absolute; left: 568px; top: 320px; transform: translate(-50%, -50%); width: auto; height: auto; max-width: none; }
+/* 序章 */
+.prologue .shade { background: #000; }
+.prologue canvas { position: absolute; left: 0; top: 0; width: 1136px; height: 640px; }
+.prologue .cap { position: absolute; left: 68px; right: 68px; bottom: 26px; text-align: center; font-size: 24px; line-height: 34px; color: #fff; text-shadow: 0 0 4px #000, 0 2px 3px #000; white-space: pre-line; }
+.prologue .pclose { position: absolute; right: 10px; top: 10px; width: 80px; height: 48px; }
+
+/* ---------------------------------------------------------------- 播放器自己的設定（遊戲沒有） */
+#btnSet { position: absolute; left: 10px; top: 582px; width: 80px; height: 48px; }
+dialog { border: 3px solid #c9a46a; border-radius: 14px; background: #fbf4dc; color: var(--ink); font: inherit; }
+dialog label { display: block; margin: 10px 0; }
+dialog input[type=text], dialog select { font: inherit; padding: 4px 8px; }
+dialog input[type=text] { width: 12em; }
+dialog button { border: 2px solid #c9a46a; border-radius: 12px; padding: 4px 16px; background: #fff9e6; }
+#toast { position: absolute; left: 50%; bottom: 84px; transform: translateX(-50%); padding: 8px 18px; border-radius: 18px; background: rgba(0, 0, 0, .78); color: #fff; font-size: 18px; white-space: nowrap; opacity: 0; transition: opacity .25s; pointer-events: none; z-index: 20; }
+#toast.on { opacity: 1; }

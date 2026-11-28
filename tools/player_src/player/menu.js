@@ -19,6 +19,8 @@
   const frame = $("#frame");
   function fit() { frame.style.transform = "scale(" + Math.min(innerWidth / 1136, innerHeight / 640) + ")"; }
   addEventListener("resize", fit); fit();
+  // 點擊畫面時的水波紋（和故事播放器相同）
+  if (window.MercSS) window.MercSS.ripple($("#stage"), "assets/ss/response/");
 
   if (!M) {
     $("#list .inner").innerHTML = '<div class="empty">尚未匯出任何故事。請先用翻譯器匯出章節（更新播放資料）。</div>';

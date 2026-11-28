@@ -437,5 +437,31 @@
     for (const p of ADD_PLAYERS) if (p.acv) p.syncAdd();
   }).observe(document.documentElement, { subtree: true, childList: true, attributes: true, attributeFilter: ["class", "style"] });
 
-  window.MercSS = { load, SSPlayer };
+  // 點擊畫面時的水波紋（與原版相同的動畫，以點擊位置為中心，蓋在所有介面之上）。
+  // stage 是 1136×640 的舞台元素；素材沒有產生時不顯示
+  function ripple(stage, base) {
+    let ok = false;
+    load("response", base).then(() => { ok = true; }, () => {});
+    const list = [];
+    stage.addEventListener("pointerdown", (e) => {
+      if (!ok || (e.pointerType === "mouse" && e.button !== 0)) return;
+      const r = stage.getBoundingClientRect();
+      const x = (e.clientX - r.left) / r.width * W, y = (e.clientY - r.top) / r.height * H;
+      while (list.length >= 6) { const old = list.shift(); old.p.stop(); old.cv.remove(); }
+      const cv = document.createElement("canvas");
+      cv.width = W; cv.height = H; cv.className = "ripple";
+      stage.appendChild(cv);
+      const it = { cv, p: new SSPlayer(cv) };
+      list.push(it);
+      it.p.play({ name: "response", anim: "anime_1", pos: [(x - W / 2) / 2, (H / 2 - y) / 2], sc: [0.3, 0.3], n: 1, delay: 0 },
+                { base, tr: {}, on: {} });
+      setTimeout(() => {
+        const i = list.indexOf(it);
+        if (i >= 0) list.splice(i, 1);
+        it.p.stop(); cv.remove();
+      }, 700);
+    }, true);
+  }
+
+  window.MercSS = { load, SSPlayer, ripple };
 })();
